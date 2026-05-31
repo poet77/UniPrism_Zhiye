@@ -52,6 +52,7 @@ model WorldEvent {
   @@index([eventType])
   @@index([causationId])
   @@index([correlationId])
+  @@unique([playthroughId, eventType, causationId])
 }
 
 model Task {

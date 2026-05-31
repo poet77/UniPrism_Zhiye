@@ -69,4 +69,87 @@ describe("server app", () => {
 
     await app.close();
   });
+
+  it("submits text actions and updates the world once per client action id", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    const payload = {
+      clientActionId: "act_lab_1",
+      expectedWorldVersion: 1,
+      eventId: "lab_meeting",
+      allocatedEnergy: 2,
+      inputMode: "text",
+      userText: "我想问复现实验应该先看哪几篇论文。"
+    };
+
+    const firstResponse = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/actions/text`,
+      payload
+    });
+
+    expect(firstResponse.statusCode).toBe(200);
+    expect(firstResponse.json().newWorldVersion).toBe(2);
+    expect(firstResponse.json().world.story.flags.attended_lab_meeting).toBe(true);
+    expect(firstResponse.json().world.relationships.npc_senior_chenyue).toBe(6);
+
+    const duplicateResponse = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/actions/text`,
+      payload
+    });
+
+    expect(duplicateResponse.statusCode).toBe(200);
+    expect(duplicateResponse.json().newWorldVersion).toBe(2);
+
+    const eventsResponse = await app.inject({
+      method: "GET",
+      url: `/v1/playthroughs/${created.playthroughId}/events?afterVersion=0`
+    });
+
+    const worldUpdatedEvents = eventsResponse.json().events.filter((event: { eventType: string }) => event.eventType === "world.updated");
+    expect(worldUpdatedEvents).toHaveLength(1);
+
+    await app.close();
+  });
+
+  it("rejects stale expected world versions", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/actions/text`,
+      payload: {
+        clientActionId: "act_stale",
+        expectedWorldVersion: 2,
+        eventId: "lab_meeting",
+        allocatedEnergy: 2,
+        inputMode: "text",
+        userText: "问题"
+      }
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe("WORLD_VERSION_CONFLICT");
+
+    await app.close();
+  });
 });

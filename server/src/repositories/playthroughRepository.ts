@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { createInitialWorldState, type WorldState } from "../domain/worldState.js";
+import { applyWorldPatch, type NpcReply, type WorldPatch } from "../domain/worldPatch.js";
+import type { TextActionInput } from "../services/fakeLlmProvider.js";
 
 export type WorldEventRecord = {
   id: string;
@@ -21,11 +23,34 @@ export type PlaythroughWorldRecord = {
   recentEvents: WorldEventRecord[];
 };
 
+export type AppliedWorldPatchRecord = {
+  playthroughId: string;
+  newWorldVersion: number;
+  world: WorldState;
+  result: {
+    title: string;
+    feedback: string;
+    npcReplies: NpcReply[];
+  };
+};
+
 export type PlaythroughRepository = {
   createPlaythrough(): Promise<PlaythroughWorldRecord>;
   getWorld(playthroughId: string): Promise<PlaythroughWorldRecord | null>;
   listEvents(playthroughId: string, afterVersion: number): Promise<WorldEventRecord[] | null>;
+  applyTextActionPatch(input: {
+    playthroughId: string;
+    action: TextActionInput;
+    patch: WorldPatch;
+  }): Promise<AppliedWorldPatchRecord | null>;
 };
+
+export class WorldVersionConflictError extends Error {
+  constructor() {
+    super("WORLD_VERSION_CONFLICT");
+    this.name = "WorldVersionConflictError";
+  }
+}
 
 function toEventRecord(event: {
   id: string;
@@ -135,10 +160,137 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
 
     return events.map(toEventRecord);
   }
+
+  async applyTextActionPatch(input: {
+    playthroughId: string;
+    action: TextActionInput;
+    patch: WorldPatch;
+  }): Promise<AppliedWorldPatchRecord | null> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.worldEvent.findFirst({
+          where: {
+            playthroughId: input.playthroughId,
+            eventType: "world.updated",
+            causationId: input.action.clientActionId
+          },
+          orderBy: { createdAt: "desc" }
+        });
+
+        if (existing) {
+          const snapshot = await tx.worldSnapshot.findUnique({
+            where: {
+              playthroughId_version: {
+                playthroughId: input.playthroughId,
+                version: existing.version
+              }
+            }
+          });
+
+          if (!snapshot) return null;
+          return {
+            playthroughId: input.playthroughId,
+            newWorldVersion: existing.version,
+            world: snapshot.stateJson as unknown as WorldState,
+            result: {
+              title: "行动已结算",
+              feedback: input.patch.publicFeedback,
+              npcReplies: input.patch.npcReplies ?? []
+            }
+          };
+        }
+
+        const playthrough = await tx.playthrough.findUnique({
+          where: { id: input.playthroughId },
+          include: {
+            snapshots: {
+              orderBy: { version: "desc" },
+              take: 1
+            }
+          }
+        });
+
+        const snapshot = playthrough?.snapshots[0];
+        if (!playthrough || !snapshot) return null;
+        if (playthrough.worldVersion !== input.action.expectedWorldVersion) {
+          throw new WorldVersionConflictError();
+        }
+
+        const nextWorld = applyWorldPatch(snapshot.stateJson as unknown as WorldState, input.patch);
+        const nextVersion = playthrough.worldVersion + 1;
+        const causationId = input.action.clientActionId;
+
+        await tx.worldEvent.createMany({
+          data: [
+            {
+              playthroughId: input.playthroughId,
+              version: nextVersion,
+              eventType: "player.action.submitted",
+              eventPayloadJson: input.action as unknown as Prisma.InputJsonValue,
+              causationId,
+              correlationId: causationId
+            },
+            {
+              playthroughId: input.playthroughId,
+              version: nextVersion,
+              eventType: "llm.patch.validated",
+              eventPayloadJson: input.patch as unknown as Prisma.InputJsonValue,
+              causationId,
+              correlationId: causationId
+            },
+            {
+              playthroughId: input.playthroughId,
+              version: nextVersion,
+              eventType: "world.updated",
+              eventPayloadJson: {
+                actionId: input.patch.actionId,
+                publicFeedback: input.patch.publicFeedback
+              },
+              causationId,
+              correlationId: causationId
+            }
+          ]
+        });
+
+        await tx.worldSnapshot.create({
+          data: {
+            playthroughId: input.playthroughId,
+            version: nextVersion,
+            stateJson: nextWorld as unknown as Prisma.InputJsonValue
+          }
+        });
+
+        await tx.playthrough.update({
+          where: { id: input.playthroughId },
+          data: {
+            worldVersion: nextVersion,
+            currentDay: nextWorld.time.day,
+            currentDayPart: nextWorld.time.dayPart,
+            currentNodeId: nextWorld.story.currentNodeId
+          }
+        });
+
+        return {
+          playthroughId: input.playthroughId,
+          newWorldVersion: nextVersion,
+          world: nextWorld,
+          result: {
+            title: "行动已结算",
+            feedback: input.patch.publicFeedback,
+            npcReplies: input.patch.npcReplies ?? []
+          }
+        };
+      },
+      {
+        isolationLevel: "Serializable"
+      }
+    );
+  }
 }
 
 export class InMemoryPlaythroughRepository implements PlaythroughRepository {
   private readonly worlds = new Map<string, PlaythroughWorldRecord>();
+  private readonly appliedActions = new Map<string, AppliedWorldPatchRecord>();
 
   async createPlaythrough(): Promise<PlaythroughWorldRecord> {
     const playthroughId = `play_${randomUUID()}`;
@@ -174,5 +326,78 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
     if (!record) return null;
 
     return record.recentEvents.filter((event) => event.version > afterVersion);
+  }
+
+  async applyTextActionPatch(input: {
+    playthroughId: string;
+    action: TextActionInput;
+    patch: WorldPatch;
+  }): Promise<AppliedWorldPatchRecord | null> {
+    const actionKey = `${input.playthroughId}:${input.action.clientActionId}`;
+    const existing = this.appliedActions.get(actionKey);
+    if (existing) return existing;
+
+    const record = this.worlds.get(input.playthroughId);
+    if (!record) return null;
+    if (record.worldVersion !== input.action.expectedWorldVersion) {
+      throw new WorldVersionConflictError();
+    }
+
+    const nextVersion = record.worldVersion + 1;
+    const now = new Date().toISOString();
+    const nextWorld = applyWorldPatch(record.world, input.patch);
+    const events: WorldEventRecord[] = [
+      {
+        id: `evt_${randomUUID()}`,
+        version: nextVersion,
+        eventType: "player.action.submitted",
+        eventPayload: input.action,
+        causationId: input.action.clientActionId,
+        correlationId: input.action.clientActionId,
+        createdAt: now
+      },
+      {
+        id: `evt_${randomUUID()}`,
+        version: nextVersion,
+        eventType: "llm.patch.validated",
+        eventPayload: input.patch,
+        causationId: input.action.clientActionId,
+        correlationId: input.action.clientActionId,
+        createdAt: now
+      },
+      {
+        id: `evt_${randomUUID()}`,
+        version: nextVersion,
+        eventType: "world.updated",
+        eventPayload: {
+          actionId: input.patch.actionId,
+          publicFeedback: input.patch.publicFeedback
+        },
+        causationId: input.action.clientActionId,
+        correlationId: input.action.clientActionId,
+        createdAt: now
+      }
+    ];
+
+    const updatedRecord: PlaythroughWorldRecord = {
+      ...record,
+      worldVersion: nextVersion,
+      world: nextWorld,
+      recentEvents: [...record.recentEvents, ...events]
+    };
+    this.worlds.set(input.playthroughId, updatedRecord);
+
+    const result: AppliedWorldPatchRecord = {
+      playthroughId: input.playthroughId,
+      newWorldVersion: nextVersion,
+      world: nextWorld,
+      result: {
+        title: "行动已结算",
+        feedback: input.patch.publicFeedback,
+        npcReplies: input.patch.npcReplies ?? []
+      }
+    };
+    this.appliedActions.set(actionKey, result);
+    return result;
   }
 }

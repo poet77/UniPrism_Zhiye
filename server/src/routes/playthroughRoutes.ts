@@ -1,6 +1,9 @@
 import type { FastifyInstance } from "fastify";
 
+import { defaultPatchValidationContext, normalizeWorldPatch, WorldPatchValidationError } from "../domain/worldPatch.js";
 import type { PlaythroughRepository } from "../repositories/playthroughRepository.js";
+import { WorldVersionConflictError } from "../repositories/playthroughRepository.js";
+import { FakeLlmProvider, type LlmProvider, type TextActionInput } from "../services/fakeLlmProvider.js";
 
 type PlaythroughParams = {
   id: string;
@@ -11,6 +14,8 @@ type EventsQuery = {
 };
 
 export async function registerPlaythroughRoutes(app: FastifyInstance, repository: PlaythroughRepository) {
+  const llmProvider: LlmProvider = new FakeLlmProvider();
+
   app.post("/v1/playthroughs", async (request, reply) => {
     const created = await repository.createPlaythrough();
     return reply.code(201).send(created);
@@ -50,4 +55,75 @@ export async function registerPlaythroughRoutes(app: FastifyInstance, repository
       };
     }
   );
+
+  app.post<{ Params: PlaythroughParams; Body: TextActionInput }>(
+    "/v1/playthroughs/:id/actions/text",
+    async (request, reply) => {
+      const action = request.body;
+      const validationError = validateTextAction(action);
+      if (validationError) {
+        return reply.code(400).send({ error: validationError });
+      }
+
+      const world = await repository.getWorld(request.params.id);
+      if (!world) {
+        return reply.code(404).send({
+          error: "PLAYTHROUGH_NOT_FOUND"
+        });
+      }
+
+      try {
+        const proposedPatch = await llmProvider.adjudicateTextAction({
+          world: world.world,
+          action
+        });
+        const patch = normalizeWorldPatch(proposedPatch, defaultPatchValidationContext);
+        const applied = await repository.applyTextActionPatch({
+          playthroughId: request.params.id,
+          action,
+          patch
+        });
+
+        if (!applied) {
+          return reply.code(404).send({
+            error: "PLAYTHROUGH_NOT_FOUND"
+          });
+        }
+
+        return reply.code(200).send(applied);
+      } catch (error) {
+        if (error instanceof WorldPatchValidationError) {
+          return reply.code(502).send({
+            error: "INVALID_WORLD_PATCH",
+            message: error.message
+          });
+        }
+        if (error instanceof WorldVersionConflictError) {
+          const latest = await repository.getWorld(request.params.id);
+          return reply.code(409).send({
+            error: "WORLD_VERSION_CONFLICT",
+            currentWorldVersion: latest?.worldVersion
+          });
+        }
+        throw error;
+      }
+    }
+  );
+}
+
+function validateTextAction(action: TextActionInput) {
+  if (!action || typeof action !== "object") return "INVALID_ACTION";
+  if (!action.clientActionId || typeof action.clientActionId !== "string") return "INVALID_CLIENT_ACTION_ID";
+  if (!Number.isInteger(action.expectedWorldVersion) || action.expectedWorldVersion < 1) {
+    return "INVALID_EXPECTED_WORLD_VERSION";
+  }
+  if (!action.eventId || typeof action.eventId !== "string") return "INVALID_EVENT_ID";
+  if (!Number.isInteger(action.allocatedEnergy) || action.allocatedEnergy < 0) return "INVALID_ALLOCATED_ENERGY";
+  if (!["energy_only", "choice", "text", "voice_transcript"].includes(action.inputMode)) return "INVALID_INPUT_MODE";
+  if (action.userText !== undefined && typeof action.userText !== "string") return "INVALID_USER_TEXT";
+  if (action.selectedChoice !== undefined && typeof action.selectedChoice !== "string") return "INVALID_SELECTED_CHOICE";
+  if (action.sourceAudioInputId !== undefined && typeof action.sourceAudioInputId !== "string") {
+    return "INVALID_SOURCE_AUDIO_INPUT_ID";
+  }
+  return null;
 }
