@@ -1,4 +1,5 @@
 import { activeEvents, goals, mails, notifications, passiveEvents } from "../content/gameContent";
+import type { RemoteWorldState, TextActionResponse } from "../api/gameApi";
 import {
   addUnique,
   getInitialEnergyForEvent,
@@ -12,6 +13,9 @@ import {
 import type { ActiveEvent, DayPart, PanelId } from "./types";
 
 export type GameSessionState = {
+  playthroughId: string | null;
+  worldVersion: number;
+  remoteStatus: "local" | "connecting" | "connected" | "failed";
   day: number;
   dayPart: DayPart;
   currentGoalId: string;
@@ -62,9 +66,16 @@ export type GameSessionAction =
   | { type: "close_rest_choice" }
   | { type: "confirm_active_event" }
   | { type: "close_result" }
-  | { type: "cancel_active_event" };
+  | { type: "cancel_active_event" }
+  | { type: "remote_connecting" }
+  | { type: "remote_failed" }
+  | { type: "hydrate_remote_world"; playthroughId: string; worldVersion: number; world: RemoteWorldState }
+  | { type: "apply_remote_action_result"; response: TextActionResponse };
 
 export const initialGameSessionState: GameSessionState = {
+  playthroughId: null,
+  worldVersion: 1,
+  remoteStatus: "local",
   day: 1,
   dayPart: "morning",
   currentGoalId: "join_lab",
@@ -202,8 +213,62 @@ function advanceTo(
   return startQueue(nextState, passives, suddens);
 }
 
+function applyRemoteWorld(state: GameSessionState, world: RemoteWorldState): GameSessionState {
+  return {
+    ...state,
+    day: world.time.day,
+    dayPart: world.time.dayPart,
+    currentGoalId: world.goals.currentGoalId,
+    dailyMax: world.player.energy.dailyMax,
+    remainingEnergy: world.player.energy.remainingToday,
+    mental: world.player.mental,
+    pressure: world.player.pressure,
+    debuffs: world.player.debuffs,
+    passiveQueue: world.queues.passiveEventIds,
+    suddenQueue: world.queues.suddenEventIds
+  };
+}
+
 export function gameSessionReducer(state: GameSessionState, action: GameSessionAction): GameSessionState {
   switch (action.type) {
+    case "remote_connecting":
+      return { ...state, remoteStatus: "connecting" };
+
+    case "remote_failed":
+      return { ...state, remoteStatus: "failed" };
+
+    case "hydrate_remote_world":
+      return applyRemoteWorld(
+        {
+          ...state,
+          playthroughId: action.playthroughId,
+          worldVersion: action.worldVersion,
+          remoteStatus: "connected"
+        },
+        action.world
+      );
+
+    case "apply_remote_action_result": {
+      const activeEventId = state.activeEventId;
+      const nextState = applyRemoteWorld(
+        {
+          ...state,
+          worldVersion: action.response.newWorldVersion,
+          remoteStatus: "connected",
+          activeEventId: null,
+          result: {
+            title: action.response.result.title,
+            summary: action.response.result.feedback,
+            effects: action.response.result.npcReplies.map((reply) => reply.text)
+          },
+          resolvedEventIds: activeEventId ? addUnique(state.resolvedEventIds, activeEventId) : state.resolvedEventIds,
+          deferredSuddenIds: activeEventId ? removeId(state.deferredSuddenIds, activeEventId) : state.deferredSuddenIds
+        },
+        action.response.world
+      );
+      return nextState;
+    }
+
     case "open_panel":
       if (isBlocking(state)) return state;
       return {

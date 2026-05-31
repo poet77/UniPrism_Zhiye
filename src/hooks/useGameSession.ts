@@ -1,11 +1,96 @@
-import { useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 
+import {
+  createPlaythrough,
+  GameApiError,
+  getPlaythroughWorld,
+  submitTextAction,
+  type TextActionRequest
+} from "../api/gameApi";
 import { gameSessionReducer, getSessionView, initialGameSessionState } from "../domain/sessionReducer";
 import type { ActiveEvent, PanelId } from "../domain/types";
+
+const playthroughStorageKey = "uniprism_zhiye_playthrough_id";
 
 export function useGameSession() {
   const [state, dispatch] = useReducer(gameSessionReducer, initialGameSessionState);
   const view = useMemo(() => getSessionView(state), [state]);
+  const submittingActionRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function syncRemoteWorld() {
+      dispatch({ type: "remote_connecting" });
+      try {
+        const storedPlaythroughId = window.localStorage.getItem(playthroughStorageKey);
+        const response = storedPlaythroughId
+          ? await getPlaythroughWorld(storedPlaythroughId).catch(async (error) => {
+              if (error instanceof GameApiError && error.status === 404) {
+                return createPlaythrough();
+              }
+              throw error;
+            })
+          : await createPlaythrough();
+
+        if (cancelled) return;
+        window.localStorage.setItem(playthroughStorageKey, response.playthroughId);
+        dispatch({
+          type: "hydrate_remote_world",
+          playthroughId: response.playthroughId,
+          worldVersion: response.worldVersion,
+          world: response.world
+        });
+      } catch {
+        if (!cancelled) {
+          dispatch({ type: "remote_failed" });
+        }
+      }
+    }
+
+    void syncRemoteWorld();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function confirmActiveEvent() {
+    if (submittingActionRef.current) return;
+
+    const activeEvent = view.activeEvent;
+    if (!activeEvent || !state.playthroughId || state.remoteStatus !== "connected") {
+      dispatch({ type: "confirm_active_event" });
+      return;
+    }
+
+    submittingActionRef.current = true;
+    const action = buildTextActionRequest(state, activeEvent);
+
+    try {
+      const response = await submitTextAction(state.playthroughId, action);
+      dispatch({ type: "apply_remote_action_result", response });
+    } catch (error) {
+      if (error instanceof GameApiError && error.status === 409) {
+        try {
+          const latest = await getPlaythroughWorld(state.playthroughId);
+          dispatch({
+            type: "hydrate_remote_world",
+            playthroughId: latest.playthroughId,
+            worldVersion: latest.worldVersion,
+            world: latest.world
+          });
+        } catch {
+          dispatch({ type: "remote_failed" });
+        }
+      } else {
+        dispatch({ type: "remote_failed" });
+        dispatch({ type: "confirm_active_event" });
+      }
+    } finally {
+      submittingActionRef.current = false;
+    }
+  }
 
   return {
     ...state,
@@ -23,11 +108,34 @@ export function useGameSession() {
     restUntilMorning: () => dispatch({ type: "rest_until_morning" }),
     enterLateNight: () => dispatch({ type: "enter_late_night" }),
     closeRestChoice: () => dispatch({ type: "close_rest_choice" }),
-    confirmActiveEvent: () => dispatch({ type: "confirm_active_event" }),
+    confirmActiveEvent,
     closeResult: () => dispatch({ type: "close_result" }),
     cancelActiveEvent: () => dispatch({ type: "cancel_active_event" }),
     setAllocatedEnergy: (value: number) => dispatch({ type: "set_allocated_energy", value }),
     setEventText: (value: string) => dispatch({ type: "set_event_text", value }),
     setSelectedChoice: (value: number) => dispatch({ type: "set_selected_choice", value })
+  };
+}
+
+function buildTextActionRequest(
+  state: typeof initialGameSessionState,
+  activeEvent: ActiveEvent
+): TextActionRequest {
+  const inputMode =
+    activeEvent.interaction.type === "energy_only"
+      ? "energy_only"
+      : activeEvent.interaction.type === "choice"
+        ? "choice"
+        : "text";
+
+  return {
+    clientActionId: crypto.randomUUID(),
+    expectedWorldVersion: state.worldVersion,
+    eventId: activeEvent.id,
+    allocatedEnergy: state.allocatedEnergy,
+    inputMode,
+    userText: activeEvent.interaction.type === "text" ? state.eventText : undefined,
+    selectedChoice:
+      activeEvent.interaction.type === "choice" ? activeEvent.interaction.choices[state.selectedChoice] : undefined
   };
 }
