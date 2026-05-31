@@ -2,10 +2,9 @@ import type { FastifyInstance } from "fastify";
 
 import { defaultPatchValidationContext, normalizeWorldPatch, WorldPatchValidationError } from "../domain/worldPatch.js";
 import type { PlaythroughEventBus } from "../events/playthroughEventBus.js";
+import type { AsrProvider, LlmProvider, TextActionInput } from "../providers/types.js";
 import type { PlaythroughRepository } from "../repositories/playthroughRepository.js";
 import { WorldVersionConflictError } from "../repositories/playthroughRepository.js";
-import { FakeAsrProvider, type AsrProvider } from "../services/fakeAsrProvider.js";
-import { FakeLlmProvider, type LlmProvider, type TextActionInput } from "../services/fakeLlmProvider.js";
 
 type PlaythroughParams = {
   id: string;
@@ -23,10 +22,13 @@ type TaskParams = {
 export async function registerPlaythroughRoutes(
   app: FastifyInstance,
   repository: PlaythroughRepository,
-  eventBus?: PlaythroughEventBus
+  eventBus: PlaythroughEventBus | undefined,
+  providers: {
+    llmProvider: LlmProvider;
+    asrProvider: AsrProvider;
+  }
 ) {
-  const llmProvider: LlmProvider = new FakeLlmProvider();
-  const asrProvider: AsrProvider = new FakeAsrProvider();
+  const { llmProvider, asrProvider } = providers;
 
   app.post("/v1/playthroughs", async (request, reply) => {
     const created = await repository.createPlaythrough();

@@ -4,7 +4,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { createInitialWorldState, type WorldState } from "../domain/worldState.js";
 import { applyWorldPatch, type NpcReply, type WorldPatch } from "../domain/worldPatch.js";
-import type { TextActionInput } from "../services/fakeLlmProvider.js";
+import type { TextActionInput } from "../providers/types.js";
 
 export type WorldEventRecord = {
   id: string;

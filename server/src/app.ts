@@ -4,6 +4,8 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { prisma } from "./db/prisma.js";
 import { PlaythroughEventBus } from "./events/playthroughEventBus.js";
+import { createProvidersFromEnv } from "./providers/providerFactory.js";
+import type { AsrProvider, LlmProvider } from "./providers/types.js";
 import { PrismaPlaythroughRepository, type PlaythroughRepository } from "./repositories/playthroughRepository.js";
 import { registerPlaythroughRoutes } from "./routes/playthroughRoutes.js";
 
@@ -11,6 +13,8 @@ export type BuildServerOptions = {
   logger?: boolean;
   playthroughRepository?: PlaythroughRepository;
   eventBus?: PlaythroughEventBus;
+  llmProvider?: LlmProvider;
+  asrProvider?: AsrProvider;
 };
 
 export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
@@ -35,8 +39,12 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
 
   const playthroughRepository = options.playthroughRepository ?? new PrismaPlaythroughRepository(prisma);
   const eventBus = options.eventBus ?? new PlaythroughEventBus();
+  const providers = createProvidersFromEnv();
   void app.register(async (registeredApp) => {
-    await registerPlaythroughRoutes(registeredApp, playthroughRepository, eventBus);
+    await registerPlaythroughRoutes(registeredApp, playthroughRepository, eventBus, {
+      llmProvider: options.llmProvider ?? providers.llmProvider,
+      asrProvider: options.asrProvider ?? providers.asrProvider
+    });
   });
 
   return app;

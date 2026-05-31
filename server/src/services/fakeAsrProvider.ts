@@ -1,15 +1,8 @@
-export type AsrTranscript = {
-  transcript: string;
-  language: string;
-  confidence: number;
-  provider: string;
-};
-
-export type AsrProvider = {
-  transcribe(input: { audio: Buffer; mimeType: string }): Promise<AsrTranscript>;
-};
+import type { AsrProvider, AsrTranscript } from "../providers/types.js";
 
 export class FakeAsrProvider implements AsrProvider {
+  readonly name = "fake";
+
   async transcribe(input: { audio: Buffer; mimeType: string }): Promise<AsrTranscript> {
     return {
       transcript:

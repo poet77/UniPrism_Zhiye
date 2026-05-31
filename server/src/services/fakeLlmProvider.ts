@@ -1,22 +1,10 @@
 import type { WorldState } from "../domain/worldState.js";
 import type { WorldPatch } from "../domain/worldPatch.js";
-
-export type TextActionInput = {
-  clientActionId: string;
-  expectedWorldVersion: number;
-  eventId: string;
-  allocatedEnergy: number;
-  inputMode: "energy_only" | "choice" | "text" | "voice_transcript";
-  userText?: string;
-  selectedChoice?: string;
-  sourceAudioInputId?: string;
-};
-
-export type LlmProvider = {
-  adjudicateTextAction(input: { world: WorldState; action: TextActionInput }): Promise<WorldPatch>;
-};
+import type { LlmProvider, TextActionInput } from "../providers/types.js";
 
 export class FakeLlmProvider implements LlmProvider {
+  readonly name = "fake";
+
   async adjudicateTextAction(input: { world: WorldState; action: TextActionInput }): Promise<WorldPatch> {
     const { action } = input;
 
