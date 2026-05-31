@@ -21,6 +21,11 @@ export type WorldState = {
     flags: Record<string, boolean>;
   };
   relationships: Record<string, number>;
+  events: {
+    promptedSuddenIds: string[];
+    resolvedEventIds: string[];
+    deferredSuddenIds: string[];
+  };
   queues: {
     passiveEventIds: string[];
     suddenEventIds: string[];
@@ -51,6 +56,11 @@ export function createInitialWorldState(): WorldState {
       flags: {}
     },
     relationships: {},
+    events: {
+      promptedSuddenIds: [],
+      resolvedEventIds: [],
+      deferredSuddenIds: []
+    },
     queues: {
       passiveEventIds: [],
       suddenEventIds: []

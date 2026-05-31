@@ -205,6 +205,7 @@ export function applyWorldPatch(
   patch: WorldPatch,
   options: {
     storyGraph?: StoryGraph;
+    resolvedEventId?: string;
   } = {}
 ): WorldState {
   const next: WorldState = structuredClone(world);
@@ -240,6 +241,11 @@ export function applyWorldPatch(
     if (!next.queues.suddenEventIds.includes(eventId)) {
       next.queues.suddenEventIds.push(eventId);
     }
+  }
+
+  if (options.resolvedEventId && !next.events.resolvedEventIds.includes(options.resolvedEventId)) {
+    next.events.resolvedEventIds.push(options.resolvedEventId);
+    next.events.deferredSuddenIds = next.events.deferredSuddenIds.filter((eventId) => eventId !== options.resolvedEventId);
   }
 
   return options.storyGraph ? resolveAutoStoryTransition(next, options.storyGraph) : next;

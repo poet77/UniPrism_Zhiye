@@ -21,6 +21,11 @@ export type RemoteWorldState = {
     flags: Record<string, boolean>;
   };
   relationships: Record<string, number>;
+  events?: {
+    promptedSuddenIds: string[];
+    resolvedEventIds: string[];
+    deferredSuddenIds: string[];
+  };
   queues: {
     passiveEventIds: string[];
     suddenEventIds: string[];
@@ -59,6 +64,14 @@ export type TextActionResponse = {
     }>;
   };
 };
+
+export type TurnAdvanceRequest = {
+  clientTurnId: string;
+  expectedWorldVersion: number;
+  mode: "next" | "rest_until_morning" | "enter_late_night";
+};
+
+export type TurnAdvanceResponse = TextActionResponse;
 
 export type AudioActionResponse = {
   audioInputId: string;
@@ -118,6 +131,13 @@ export function submitTextAction(playthroughId: string, action: TextActionReques
   return requestJson<TextActionResponse>(`/v1/playthroughs/${playthroughId}/actions/text`, {
     method: "POST",
     body: JSON.stringify(action)
+  });
+}
+
+export function advanceTurn(playthroughId: string, request: TurnAdvanceRequest) {
+  return requestJson<TurnAdvanceResponse>(`/v1/playthroughs/${playthroughId}/turns/advance`, {
+    method: "POST",
+    body: JSON.stringify(request)
   });
 }
 

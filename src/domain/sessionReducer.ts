@@ -1,5 +1,5 @@
 import { activeEvents, goals, mails, notifications, passiveEvents } from "../content/gameContent";
-import type { RemoteWorldState, TextActionResponse } from "../api/gameApi";
+import type { RemoteWorldState, TextActionResponse, TurnAdvanceResponse } from "../api/gameApi";
 import {
   addUnique,
   getInitialEnergyForEvent,
@@ -70,7 +70,8 @@ export type GameSessionAction =
   | { type: "remote_connecting" }
   | { type: "remote_failed" }
   | { type: "hydrate_remote_world"; playthroughId: string; worldVersion: number; world: RemoteWorldState }
-  | { type: "apply_remote_action_result"; response: TextActionResponse };
+  | { type: "apply_remote_action_result"; response: TextActionResponse }
+  | { type: "apply_remote_turn_result"; response: TurnAdvanceResponse };
 
 export const initialGameSessionState: GameSessionState = {
   playthroughId: null,
@@ -224,6 +225,9 @@ function applyRemoteWorld(state: GameSessionState, world: RemoteWorldState): Gam
     mental: world.player.mental,
     pressure: world.player.pressure,
     debuffs: world.player.debuffs,
+    promptedSuddenIds: world.events?.promptedSuddenIds ?? state.promptedSuddenIds,
+    resolvedEventIds: world.events?.resolvedEventIds ?? state.resolvedEventIds,
+    deferredSuddenIds: world.events?.deferredSuddenIds ?? state.deferredSuddenIds,
     passiveQueue: world.queues.passiveEventIds,
     suddenQueue: world.queues.suddenEventIds
   };
@@ -238,14 +242,18 @@ export function gameSessionReducer(state: GameSessionState, action: GameSessionA
       return { ...state, remoteStatus: "failed" };
 
     case "hydrate_remote_world":
-      return applyRemoteWorld(
-        {
-          ...state,
-          playthroughId: action.playthroughId,
-          worldVersion: action.worldVersion,
-          remoteStatus: "connected"
-        },
-        action.world
+      return startQueue(
+        applyRemoteWorld(
+          {
+            ...state,
+            playthroughId: action.playthroughId,
+            worldVersion: action.worldVersion,
+            remoteStatus: "connected"
+          },
+          action.world
+        ),
+        action.world.queues.passiveEventIds,
+        action.world.queues.suddenEventIds
       );
 
     case "apply_remote_action_result": {
@@ -270,6 +278,28 @@ export function gameSessionReducer(state: GameSessionState, action: GameSessionA
         action.response.world
       );
       return nextState;
+    }
+
+    case "apply_remote_turn_result": {
+      if (action.response.newWorldVersion <= state.worldVersion) {
+        return state;
+      }
+      const nextState = applyRemoteWorld(
+        {
+          ...state,
+          worldVersion: action.response.newWorldVersion,
+          remoteStatus: "connected",
+          activePanel: null,
+          restChoiceOpen: false,
+          result: {
+            title: action.response.result.title,
+            summary: action.response.result.feedback,
+            effects: []
+          }
+        },
+        action.response.world
+      );
+      return startQueue(nextState, nextState.passiveQueue, nextState.suddenQueue);
     }
 
     case "open_panel":
@@ -401,7 +431,7 @@ export function gameSessionReducer(state: GameSessionState, action: GameSessionA
     }
 
     case "close_result":
-      return continueQueue({ ...state, result: null }, [], state.suddenQueue);
+      return continueQueue({ ...state, result: null }, state.passiveQueue, state.suddenQueue);
 
     case "cancel_active_event": {
       const nextState = { ...state, activeEventId: null };

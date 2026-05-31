@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { defaultStoryGraph } from "../content/storyContent.js";
+import { advanceWorldTurn, type TurnAdvanceRequest } from "../domain/turnRules.js";
 import { createInitialWorldState, type WorldState } from "../domain/worldState.js";
 import { applyWorldPatch, type NpcReply, type WorldPatch } from "../domain/worldPatch.js";
 import type { TextActionInput } from "../providers/types.js";
@@ -75,6 +76,10 @@ export type PlaythroughRepository = {
     playthroughId: string,
     input: AudioTranscriptionInput
   ): Promise<AudioTranscriptionRecord | null>;
+  advanceTurn(input: {
+    playthroughId: string;
+    request: TurnAdvanceRequest;
+  }): Promise<AppliedWorldPatchRecord | null>;
   applyTextActionPatch(input: {
     playthroughId: string;
     action: TextActionInput;
@@ -133,6 +138,14 @@ function toEventRecord(event: {
     correlationId: event.correlationId,
     createdAt: event.createdAt.toISOString()
   };
+}
+
+function readFeedback(payload: unknown) {
+  if (typeof payload === "object" && payload !== null && "publicFeedback" in payload) {
+    const value = (payload as { publicFeedback?: unknown }).publicFeedback;
+    if (typeof value === "string") return value;
+  }
+  return "世界状态已更新。";
 }
 
 export class PrismaPlaythroughRepository implements PlaythroughRepository {
@@ -290,6 +303,138 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
     };
   }
 
+  async advanceTurn(input: {
+    playthroughId: string;
+    request: TurnAdvanceRequest;
+  }): Promise<AppliedWorldPatchRecord | null> {
+    return this.prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.worldEvent.findFirst({
+          where: {
+            playthroughId: input.playthroughId,
+            eventType: "world.updated",
+            causationId: input.request.clientTurnId
+          },
+          orderBy: { createdAt: "desc" }
+        });
+
+        if (existing) {
+          const snapshot = await tx.worldSnapshot.findUnique({
+            where: {
+              playthroughId_version: {
+                playthroughId: input.playthroughId,
+                version: existing.version
+              }
+            }
+          });
+
+          if (!snapshot) return null;
+          return {
+            playthroughId: input.playthroughId,
+            newWorldVersion: existing.version,
+            world: snapshot.stateJson as unknown as WorldState,
+            result: {
+              title: "时段已推进",
+              feedback: readFeedback(existing.eventPayloadJson),
+              npcReplies: []
+            }
+          };
+        }
+
+        const playthrough = await tx.playthrough.findUnique({
+          where: { id: input.playthroughId },
+          include: {
+            snapshots: {
+              orderBy: { version: "desc" },
+              take: 1
+            }
+          }
+        });
+
+        const snapshot = playthrough?.snapshots[0];
+        if (!playthrough || !snapshot) return null;
+        if (playthrough.worldVersion !== input.request.expectedWorldVersion) {
+          throw new WorldVersionConflictError();
+        }
+
+        const previousWorld = snapshot.stateJson as unknown as WorldState;
+        const turnResult = advanceWorldTurn(previousWorld, input.request.mode);
+        const nextWorld = turnResult.world;
+        const nextVersion = playthrough.worldVersion + 1;
+        const causationId = input.request.clientTurnId;
+
+        await tx.worldEvent.createMany({
+          data: [
+            {
+              playthroughId: input.playthroughId,
+              version: nextVersion,
+              eventType: "turn.advance.requested",
+              eventPayloadJson: input.request as unknown as Prisma.InputJsonValue,
+              causationId,
+              correlationId: causationId
+            },
+            {
+              playthroughId: input.playthroughId,
+              version: nextVersion,
+              eventType: "rules.turn.resolved",
+              eventPayloadJson: {
+                from: previousWorld.time,
+                to: nextWorld.time,
+                enqueuedPassiveEventIds: turnResult.enqueuedPassiveEventIds,
+                enqueuedSuddenEventIds: turnResult.enqueuedSuddenEventIds
+              },
+              causationId,
+              correlationId: causationId
+            },
+            {
+              playthroughId: input.playthroughId,
+              version: nextVersion,
+              eventType: "world.updated",
+              eventPayloadJson: {
+                actionId: causationId,
+                publicFeedback: turnResult.summary
+              },
+              causationId,
+              correlationId: causationId
+            }
+          ]
+        });
+
+        await tx.worldSnapshot.create({
+          data: {
+            playthroughId: input.playthroughId,
+            version: nextVersion,
+            stateJson: nextWorld as unknown as Prisma.InputJsonValue
+          }
+        });
+
+        await tx.playthrough.update({
+          where: { id: input.playthroughId },
+          data: {
+            worldVersion: nextVersion,
+            currentDay: nextWorld.time.day,
+            currentDayPart: nextWorld.time.dayPart,
+            currentNodeId: nextWorld.story.currentNodeId
+          }
+        });
+
+        return {
+          playthroughId: input.playthroughId,
+          newWorldVersion: nextVersion,
+          world: nextWorld,
+          result: {
+            title: "时段已推进",
+            feedback: turnResult.summary,
+            npcReplies: []
+          }
+        };
+      },
+      {
+        isolationLevel: "Serializable"
+      }
+    );
+  }
+
   async applyTextActionPatch(input: {
     playthroughId: string;
     action: TextActionInput;
@@ -346,7 +491,8 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
         }
 
         const nextWorld = applyWorldPatch(snapshot.stateJson as unknown as WorldState, input.patch, {
-          storyGraph: defaultStoryGraph
+          storyGraph: defaultStoryGraph,
+          resolvedEventId: input.action.eventId
         });
         const nextVersion = playthrough.worldVersion + 1;
         const causationId = input.action.clientActionId;
@@ -507,6 +653,83 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
     };
   }
 
+  async advanceTurn(input: {
+    playthroughId: string;
+    request: TurnAdvanceRequest;
+  }): Promise<AppliedWorldPatchRecord | null> {
+    const actionKey = `${input.playthroughId}:${input.request.clientTurnId}`;
+    const existing = this.appliedActions.get(actionKey);
+    if (existing) return existing;
+
+    const record = this.worlds.get(input.playthroughId);
+    if (!record) return null;
+    if (record.worldVersion !== input.request.expectedWorldVersion) {
+      throw new WorldVersionConflictError();
+    }
+
+    const turnResult = advanceWorldTurn(record.world, input.request.mode);
+    const nextVersion = record.worldVersion + 1;
+    const now = new Date().toISOString();
+    const events: WorldEventRecord[] = [
+      {
+        id: `evt_${randomUUID()}`,
+        version: nextVersion,
+        eventType: "turn.advance.requested",
+        eventPayload: input.request,
+        causationId: input.request.clientTurnId,
+        correlationId: input.request.clientTurnId,
+        createdAt: now
+      },
+      {
+        id: `evt_${randomUUID()}`,
+        version: nextVersion,
+        eventType: "rules.turn.resolved",
+        eventPayload: {
+          from: record.world.time,
+          to: turnResult.world.time,
+          enqueuedPassiveEventIds: turnResult.enqueuedPassiveEventIds,
+          enqueuedSuddenEventIds: turnResult.enqueuedSuddenEventIds
+        },
+        causationId: input.request.clientTurnId,
+        correlationId: input.request.clientTurnId,
+        createdAt: now
+      },
+      {
+        id: `evt_${randomUUID()}`,
+        version: nextVersion,
+        eventType: "world.updated",
+        eventPayload: {
+          actionId: input.request.clientTurnId,
+          publicFeedback: turnResult.summary
+        },
+        causationId: input.request.clientTurnId,
+        correlationId: input.request.clientTurnId,
+        createdAt: now
+      }
+    ];
+
+    const updatedRecord: PlaythroughWorldRecord = {
+      ...record,
+      worldVersion: nextVersion,
+      world: turnResult.world,
+      recentEvents: [...record.recentEvents, ...events]
+    };
+    this.worlds.set(input.playthroughId, updatedRecord);
+
+    const result: AppliedWorldPatchRecord = {
+      playthroughId: input.playthroughId,
+      newWorldVersion: nextVersion,
+      world: turnResult.world,
+      result: {
+        title: "时段已推进",
+        feedback: turnResult.summary,
+        npcReplies: []
+      }
+    };
+    this.appliedActions.set(actionKey, result);
+    return result;
+  }
+
   async applyTextActionPatch(input: {
     playthroughId: string;
     action: TextActionInput;
@@ -525,7 +748,8 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
     const nextVersion = record.worldVersion + 1;
     const now = new Date().toISOString();
     const nextWorld = applyWorldPatch(record.world, input.patch, {
-      storyGraph: defaultStoryGraph
+      storyGraph: defaultStoryGraph,
+      resolvedEventId: input.action.eventId
     });
     const events: WorldEventRecord[] = [
       {

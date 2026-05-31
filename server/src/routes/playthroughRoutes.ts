@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import { defaultPatchValidationContext } from "../content/patchValidationContext.js";
+import { TurnAdvanceValidationError, type TurnAdvanceRequest } from "../domain/turnRules.js";
 import { normalizeWorldPatch, WorldPatchValidationError } from "../domain/worldPatch.js";
 import type { PlaythroughEventBus } from "../events/playthroughEventBus.js";
 import type { AsrProvider, LlmProvider, TextActionInput } from "../providers/types.js";
@@ -202,6 +203,51 @@ export async function registerPlaythroughRoutes(
       }
     }
   );
+
+  app.post<{ Params: PlaythroughParams; Body: TurnAdvanceRequest }>(
+    "/v1/playthroughs/:id/turns/advance",
+    async (request, reply) => {
+      const turnRequest = request.body;
+      const validationError = validateTurnAdvance(turnRequest);
+      if (validationError) {
+        return reply.code(400).send({ error: validationError });
+      }
+
+      try {
+        const advanced = await repository.advanceTurn({
+          playthroughId: request.params.id,
+          request: turnRequest
+        });
+
+        if (!advanced) {
+          return reply.code(404).send({
+            error: "PLAYTHROUGH_NOT_FOUND"
+          });
+        }
+
+        eventBus?.publish(request.params.id, {
+          event: "world.updated",
+          data: advanced
+        });
+
+        return reply.code(200).send(advanced);
+      } catch (error) {
+        if (error instanceof WorldVersionConflictError) {
+          const latest = await repository.getWorld(request.params.id);
+          return reply.code(409).send({
+            error: "WORLD_VERSION_CONFLICT",
+            currentWorldVersion: latest?.worldVersion
+          });
+        }
+        if (error instanceof TurnAdvanceValidationError) {
+          return reply.code(400).send({
+            error: error.message
+          });
+        }
+        throw error;
+      }
+    }
+  );
 }
 
 function validateTextAction(action: TextActionInput) {
@@ -218,5 +264,15 @@ function validateTextAction(action: TextActionInput) {
   if (action.sourceAudioInputId !== undefined && typeof action.sourceAudioInputId !== "string") {
     return "INVALID_SOURCE_AUDIO_INPUT_ID";
   }
+  return null;
+}
+
+function validateTurnAdvance(request: TurnAdvanceRequest) {
+  if (!request || typeof request !== "object") return "INVALID_TURN_ADVANCE_REQUEST";
+  if (!request.clientTurnId || typeof request.clientTurnId !== "string") return "INVALID_CLIENT_TURN_ID";
+  if (!Number.isInteger(request.expectedWorldVersion) || request.expectedWorldVersion < 1) {
+    return "INVALID_EXPECTED_WORLD_VERSION";
+  }
+  if (!["next", "rest_until_morning", "enter_late_night"].includes(request.mode)) return "INVALID_TURN_ADVANCE_MODE";
   return null;
 }

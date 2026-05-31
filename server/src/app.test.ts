@@ -154,6 +154,89 @@ describe("server app", () => {
     await app.close();
   });
 
+  it("advances turns once per client turn id", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    const payload = {
+      clientTurnId: "turn_1",
+      expectedWorldVersion: 1,
+      mode: "next"
+    };
+
+    const firstResponse = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/turns/advance`,
+      payload
+    });
+
+    expect(firstResponse.statusCode).toBe(200);
+    expect(firstResponse.json().newWorldVersion).toBe(2);
+    expect(firstResponse.json().world.time.dayPart).toBe("afternoon");
+    expect(firstResponse.json().world.queues.passiveEventIds).toEqual(["course_platform_notice"]);
+
+    const duplicateResponse = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/turns/advance`,
+      payload
+    });
+
+    expect(duplicateResponse.statusCode).toBe(200);
+    expect(duplicateResponse.json().newWorldVersion).toBe(2);
+
+    const eventsResponse = await app.inject({
+      method: "GET",
+      url: `/v1/playthroughs/${created.playthroughId}/events?afterVersion=0`
+    });
+
+    const turnEvents = eventsResponse
+      .json()
+      .events.filter((event: { causationId: string | null }) => event.causationId === "turn_1");
+    expect(turnEvents.map((event: { eventType: string }) => event.eventType)).toEqual([
+      "turn.advance.requested",
+      "rules.turn.resolved",
+      "world.updated"
+    ]);
+
+    await app.close();
+  });
+
+  it("rejects stale turn advance versions", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/turns/advance`,
+      payload: {
+        clientTurnId: "turn_stale",
+        expectedWorldVersion: 2,
+        mode: "next"
+      }
+    });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe("WORLD_VERSION_CONFLICT");
+
+    await app.close();
+  });
+
   it("returns task 404s for unknown tasks", async () => {
     const app = buildServer({
       playthroughRepository: new InMemoryPlaythroughRepository()

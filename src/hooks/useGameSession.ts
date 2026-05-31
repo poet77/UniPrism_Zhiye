@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
 
 import {
+  advanceTurn,
   createPlaythrough,
   GameApiError,
   getPlaythroughWorld,
@@ -8,6 +9,7 @@ import {
   submitTextAction,
   type TextActionResponse,
   type TextActionRequest,
+  type TurnAdvanceRequest,
   uploadAudioAction
 } from "../api/gameApi";
 import { gameSessionReducer, getSessionView, initialGameSessionState } from "../domain/sessionReducer";
@@ -19,6 +21,7 @@ export function useGameSession() {
   const [state, dispatch] = useReducer(gameSessionReducer, initialGameSessionState);
   const view = useMemo(() => getSessionView(state), [state]);
   const submittingActionRef = useRef(false);
+  const advancingTurnRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -119,6 +122,58 @@ export function useGameSession() {
     return response.transcript;
   }
 
+  async function advanceRemoteTurn(mode: TurnAdvanceRequest["mode"], fallback: () => void) {
+    if (advancingTurnRef.current) return;
+    if (!state.playthroughId || state.remoteStatus !== "connected") {
+      fallback();
+      return;
+    }
+
+    advancingTurnRef.current = true;
+    try {
+      const response = await advanceTurn(state.playthroughId, {
+        clientTurnId: crypto.randomUUID(),
+        expectedWorldVersion: state.worldVersion,
+        mode
+      });
+      dispatch({ type: "apply_remote_turn_result", response });
+    } catch (error) {
+      if (error instanceof GameApiError && error.status === 409) {
+        try {
+          const latest = await getPlaythroughWorld(state.playthroughId);
+          dispatch({
+            type: "hydrate_remote_world",
+            playthroughId: latest.playthroughId,
+            worldVersion: latest.worldVersion,
+            world: latest.world
+          });
+        } catch {
+          dispatch({ type: "remote_failed" });
+        }
+      } else {
+        dispatch({ type: "remote_failed" });
+        fallback();
+      }
+    } finally {
+      advancingTurnRef.current = false;
+    }
+  }
+
+  function endTurn() {
+    if (
+      state.currentPassiveId ||
+      state.currentSuddenId ||
+      state.activeEventId ||
+      state.result ||
+      state.dayPart === "evening"
+    ) {
+      dispatch({ type: "end_turn" });
+      return;
+    }
+
+    void advanceRemoteTurn("next", () => dispatch({ type: "end_turn" }));
+  }
+
   return {
     ...state,
     ...view,
@@ -131,9 +186,9 @@ export function useGameSession() {
     closePassiveEvent: () => dispatch({ type: "close_passive_event" }),
     postponeSuddenEvent: () => dispatch({ type: "postpone_sudden_event" }),
     handleSuddenEventNow: () => dispatch({ type: "handle_sudden_event_now" }),
-    endTurn: () => dispatch({ type: "end_turn" }),
-    restUntilMorning: () => dispatch({ type: "rest_until_morning" }),
-    enterLateNight: () => dispatch({ type: "enter_late_night" }),
+    endTurn,
+    restUntilMorning: () => void advanceRemoteTurn("rest_until_morning", () => dispatch({ type: "rest_until_morning" })),
+    enterLateNight: () => void advanceRemoteTurn("enter_late_night", () => dispatch({ type: "enter_late_night" })),
     closeRestChoice: () => dispatch({ type: "close_rest_choice" }),
     confirmActiveEvent,
     closeResult: () => dispatch({ type: "close_result" }),

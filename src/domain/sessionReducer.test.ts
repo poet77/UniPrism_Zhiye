@@ -27,6 +27,60 @@ describe("game session reducer", () => {
     expect(advanced.passiveQueue).toEqual(["course_platform_notice"]);
   });
 
+  it("starts the remote queue after a remote turn advance result is acknowledged", () => {
+    const advanced = gameSessionReducer(
+      {
+        ...initialGameSessionState,
+        playthroughId: "play_1",
+        worldVersion: 1,
+        remoteStatus: "connected"
+      },
+      {
+        type: "apply_remote_turn_result",
+        response: {
+          playthroughId: "play_1",
+          newWorldVersion: 2,
+          world: {
+            time: { day: 1, dayPart: "afternoon" },
+            player: {
+              energy: { dailyMax: 12, remainingToday: 12 },
+              mental: 76,
+              pressure: 34,
+              debuffs: []
+            },
+            goals: { currentGoalId: "join_lab" },
+            story: {
+              currentNodeId: "node_day_1_morning_start",
+              unlockedNodeIds: ["node_day_1_morning_start"],
+              flags: {}
+            },
+            relationships: {},
+            events: {
+              promptedSuddenIds: [],
+              resolvedEventIds: [],
+              deferredSuddenIds: []
+            },
+            queues: {
+              passiveEventIds: ["course_platform_notice"],
+              suddenEventIds: []
+            }
+          },
+          result: {
+            title: "时段已推进",
+            feedback: "时段从 morning 推进到 afternoon。新增 1 个待处理事件。",
+            npcReplies: []
+          }
+        }
+      }
+    );
+
+    expect(advanced.currentPassiveId).toBe("course_platform_notice");
+    expect(advanced.result?.title).toBe("时段已推进");
+
+    const closed = gameSessionReducer(advanced, { type: "close_result" });
+    expect(closed.currentPassiveId).toBe("course_platform_notice");
+  });
+
   it("postpones evening sudden events into the visible event bar", () => {
     const evening = {
       ...initialGameSessionState,
