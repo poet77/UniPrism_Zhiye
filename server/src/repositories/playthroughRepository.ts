@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { defaultStoryGraph } from "../content/storyContent.js";
+import { replayWorldEvents, stableStringify } from "../domain/eventReplay.js";
 import { advanceWorldTurn, type TurnAdvanceRequest } from "../domain/turnRules.js";
 import { createInitialWorldState, type WorldState } from "../domain/worldState.js";
 import { applyWorldPatch, type NpcReply, type WorldPatch } from "../domain/worldPatch.js";
@@ -67,6 +68,14 @@ export type AudioTranscriptionRecord = {
   confidence?: number;
 };
 
+export type ReplayWorldRecord = {
+  playthroughId: string;
+  replayedWorldVersion: number;
+  currentWorldVersion: number;
+  matchesCurrentSnapshot: boolean;
+  replayedWorld: WorldState;
+};
+
 export type PlaythroughRepository = {
   createPlaythrough(): Promise<PlaythroughWorldRecord>;
   getWorld(playthroughId: string): Promise<PlaythroughWorldRecord | null>;
@@ -76,6 +85,7 @@ export type PlaythroughRepository = {
     playthroughId: string,
     input: AudioTranscriptionInput
   ): Promise<AudioTranscriptionRecord | null>;
+  replayWorld(playthroughId: string): Promise<ReplayWorldRecord | null>;
   advanceTurn(input: {
     playthroughId: string;
     request: TurnAdvanceRequest;
@@ -246,6 +256,42 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
     });
 
     return task ? toTaskRecord(task) : null;
+  }
+
+  async replayWorld(playthroughId: string): Promise<ReplayWorldRecord | null> {
+    const playthrough = await this.prisma.playthrough.findUnique({
+      where: { id: playthroughId },
+      include: {
+        snapshots: {
+          orderBy: { version: "desc" },
+          take: 1
+        },
+        events: {
+          orderBy: [{ version: "asc" }, { createdAt: "asc" }]
+        }
+      }
+    });
+
+    const snapshot = playthrough?.snapshots[0];
+    if (!playthrough || !snapshot) return null;
+
+    const replayed = replayWorldEvents(
+      playthrough.events.map((event) => ({
+        version: event.version,
+        eventType: event.eventType,
+        eventPayload: event.eventPayloadJson,
+        causationId: event.causationId
+      })),
+      { storyGraph: defaultStoryGraph }
+    );
+
+    return {
+      playthroughId,
+      replayedWorldVersion: replayed.worldVersion,
+      currentWorldVersion: playthrough.worldVersion,
+      matchesCurrentSnapshot: stableStringify(replayed.world) === stableStringify(snapshot.stateJson),
+      replayedWorld: replayed.world
+    };
   }
 
   async createAudioTranscription(
@@ -609,6 +655,29 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
   async getTask(playthroughId: string, taskId: string): Promise<TaskRecord | null> {
     const task = this.tasks.get(`${playthroughId}:${taskId}`);
     return task ?? null;
+  }
+
+  async replayWorld(playthroughId: string): Promise<ReplayWorldRecord | null> {
+    const record = this.worlds.get(playthroughId);
+    if (!record) return null;
+
+    const replayed = replayWorldEvents(
+      record.recentEvents.map((event) => ({
+        version: event.version,
+        eventType: event.eventType,
+        eventPayload: event.eventPayload,
+        causationId: event.causationId
+      })),
+      { storyGraph: defaultStoryGraph }
+    );
+
+    return {
+      playthroughId,
+      replayedWorldVersion: replayed.worldVersion,
+      currentWorldVersion: record.worldVersion,
+      matchesCurrentSnapshot: stableStringify(replayed.world) === stableStringify(record.world),
+      replayedWorld: replayed.world
+    };
   }
 
   async createAudioTranscription(

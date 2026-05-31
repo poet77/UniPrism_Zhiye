@@ -237,6 +237,55 @@ describe("server app", () => {
     await app.close();
   });
 
+  it("replays event logs back to the current snapshot", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/actions/text`,
+      payload: {
+        clientActionId: "act_lab_replay",
+        expectedWorldVersion: 1,
+        eventId: "lab_meeting",
+        allocatedEnergy: 2,
+        inputMode: "text",
+        userText: "我想问复现实验应该先看哪几篇论文。"
+      }
+    });
+
+    await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/turns/advance`,
+      payload: {
+        clientTurnId: "turn_replay",
+        expectedWorldVersion: 2,
+        mode: "next"
+      }
+    });
+
+    const replayResponse = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/replay`
+    });
+
+    expect(replayResponse.statusCode).toBe(200);
+    expect(replayResponse.json().currentWorldVersion).toBe(3);
+    expect(replayResponse.json().replayedWorldVersion).toBe(3);
+    expect(replayResponse.json().matchesCurrentSnapshot).toBe(true);
+    expect(replayResponse.json().replayedWorld.story.currentNodeId).toBe("node_lab_followup_chat");
+
+    await app.close();
+  });
+
   it("returns task 404s for unknown tasks", async () => {
     const app = buildServer({
       playthroughRepository: new InMemoryPlaythroughRepository()

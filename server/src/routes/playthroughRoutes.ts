@@ -83,6 +83,17 @@ export async function registerPlaythroughRoutes(
     return task;
   });
 
+  app.post<{ Params: PlaythroughParams }>("/v1/playthroughs/:id/replay", async (request, reply) => {
+    const result = await repository.replayWorld(request.params.id);
+    if (!result) {
+      return reply.code(404).send({
+        error: "PLAYTHROUGH_NOT_FOUND"
+      });
+    }
+
+    return result;
+  });
+
   app.get<{ Params: PlaythroughParams }>("/v1/playthroughs/:id/stream", async (request, reply) => {
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
