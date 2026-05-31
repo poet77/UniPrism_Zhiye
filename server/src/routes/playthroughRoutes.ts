@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import { defaultPatchValidationContext, normalizeWorldPatch, WorldPatchValidationError } from "../domain/worldPatch.js";
+import type { PlaythroughEventBus } from "../events/playthroughEventBus.js";
 import type { PlaythroughRepository } from "../repositories/playthroughRepository.js";
 import { WorldVersionConflictError } from "../repositories/playthroughRepository.js";
 import { FakeLlmProvider, type LlmProvider, type TextActionInput } from "../services/fakeLlmProvider.js";
@@ -13,7 +14,16 @@ type EventsQuery = {
   afterVersion?: string;
 };
 
-export async function registerPlaythroughRoutes(app: FastifyInstance, repository: PlaythroughRepository) {
+type TaskParams = {
+  id: string;
+  taskId: string;
+};
+
+export async function registerPlaythroughRoutes(
+  app: FastifyInstance,
+  repository: PlaythroughRepository,
+  eventBus?: PlaythroughEventBus
+) {
   const llmProvider: LlmProvider = new FakeLlmProvider();
 
   app.post("/v1/playthroughs", async (request, reply) => {
@@ -56,6 +66,36 @@ export async function registerPlaythroughRoutes(app: FastifyInstance, repository
     }
   );
 
+  app.get<{ Params: TaskParams }>("/v1/playthroughs/:id/tasks/:taskId", async (request, reply) => {
+    const task = await repository.getTask(request.params.id, request.params.taskId);
+    if (!task) {
+      return reply.code(404).send({
+        error: "TASK_NOT_FOUND"
+      });
+    }
+
+    return task;
+  });
+
+  app.get<{ Params: PlaythroughParams }>("/v1/playthroughs/:id/stream", async (request, reply) => {
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive"
+    });
+    reply.raw.write(`event: connected\ndata: ${JSON.stringify({ playthroughId: request.params.id })}\n\n`);
+
+    const unsubscribe = eventBus?.subscribe(request.params.id, (event) => {
+      reply.raw.write(`event: ${event.event}\ndata: ${JSON.stringify(event.data)}\n\n`);
+    });
+
+    request.raw.on("close", () => {
+      unsubscribe?.();
+    });
+
+    reply.hijack();
+  });
+
   app.post<{ Params: PlaythroughParams; Body: TextActionInput }>(
     "/v1/playthroughs/:id/actions/text",
     async (request, reply) => {
@@ -89,6 +129,11 @@ export async function registerPlaythroughRoutes(app: FastifyInstance, repository
             error: "PLAYTHROUGH_NOT_FOUND"
           });
         }
+
+        eventBus?.publish(request.params.id, {
+          event: "world.updated",
+          data: applied
+        });
 
         return reply.code(200).send(applied);
       } catch (error) {

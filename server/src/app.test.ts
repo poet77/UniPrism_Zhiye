@@ -152,4 +152,27 @@ describe("server app", () => {
 
     await app.close();
   });
+
+  it("returns task 404s for unknown tasks", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    const response = await app.inject({
+      method: "GET",
+      url: `/v1/playthroughs/${created.playthroughId}/tasks/task_missing`
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(response.json().error).toBe("TASK_NOT_FOUND");
+
+    await app.close();
+  });
 });

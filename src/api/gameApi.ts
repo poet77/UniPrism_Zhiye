@@ -111,3 +111,7 @@ export function submitTextAction(playthroughId: string, action: TextActionReques
     body: JSON.stringify(action)
   });
 }
+
+export function getPlaythroughStreamUrl(playthroughId: string) {
+  return `${apiBaseUrl}/v1/playthroughs/${playthroughId}/stream`;
+}

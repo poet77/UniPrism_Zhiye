@@ -34,10 +34,24 @@ export type AppliedWorldPatchRecord = {
   };
 };
 
+export type TaskRecord = {
+  id: string;
+  playthroughId: string;
+  taskType: string;
+  status: string;
+  input: unknown;
+  result: unknown;
+  error: unknown;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type PlaythroughRepository = {
   createPlaythrough(): Promise<PlaythroughWorldRecord>;
   getWorld(playthroughId: string): Promise<PlaythroughWorldRecord | null>;
   listEvents(playthroughId: string, afterVersion: number): Promise<WorldEventRecord[] | null>;
+  getTask(playthroughId: string, taskId: string): Promise<TaskRecord | null>;
   applyTextActionPatch(input: {
     playthroughId: string;
     action: TextActionInput;
@@ -50,6 +64,32 @@ export class WorldVersionConflictError extends Error {
     super("WORLD_VERSION_CONFLICT");
     this.name = "WorldVersionConflictError";
   }
+}
+
+function toTaskRecord(task: {
+  id: string;
+  playthroughId: string;
+  taskType: string;
+  status: string;
+  inputJson: unknown;
+  resultJson: unknown;
+  errorJson: unknown;
+  retryCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+}): TaskRecord {
+  return {
+    id: task.id,
+    playthroughId: task.playthroughId,
+    taskType: task.taskType,
+    status: task.status,
+    input: task.inputJson,
+    result: task.resultJson,
+    error: task.errorJson,
+    retryCount: task.retryCount,
+    createdAt: task.createdAt.toISOString(),
+    updatedAt: task.updatedAt.toISOString()
+  };
 }
 
 function toEventRecord(event: {
@@ -159,6 +199,17 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
     });
 
     return events.map(toEventRecord);
+  }
+
+  async getTask(playthroughId: string, taskId: string): Promise<TaskRecord | null> {
+    const task = await this.prisma.task.findFirst({
+      where: {
+        id: taskId,
+        playthroughId
+      }
+    });
+
+    return task ? toTaskRecord(task) : null;
   }
 
   async applyTextActionPatch(input: {
@@ -291,6 +342,7 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
 export class InMemoryPlaythroughRepository implements PlaythroughRepository {
   private readonly worlds = new Map<string, PlaythroughWorldRecord>();
   private readonly appliedActions = new Map<string, AppliedWorldPatchRecord>();
+  private readonly tasks = new Map<string, TaskRecord>();
 
   async createPlaythrough(): Promise<PlaythroughWorldRecord> {
     const playthroughId = `play_${randomUUID()}`;
@@ -326,6 +378,11 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
     if (!record) return null;
 
     return record.recentEvents.filter((event) => event.version > afterVersion);
+  }
+
+  async getTask(playthroughId: string, taskId: string): Promise<TaskRecord | null> {
+    const task = this.tasks.get(`${playthroughId}:${taskId}`);
+    return task ?? null;
   }
 
   async applyTextActionPatch(input: {

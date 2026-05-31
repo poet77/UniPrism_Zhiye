@@ -4,7 +4,9 @@ import {
   createPlaythrough,
   GameApiError,
   getPlaythroughWorld,
+  getPlaythroughStreamUrl,
   submitTextAction,
+  type TextActionResponse,
   type TextActionRequest
 } from "../api/gameApi";
 import { gameSessionReducer, getSessionView, initialGameSessionState } from "../domain/sessionReducer";
@@ -54,6 +56,23 @@ export function useGameSession() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!state.playthroughId || state.remoteStatus !== "connected") return;
+
+    const stream = new EventSource(getPlaythroughStreamUrl(state.playthroughId));
+    stream.addEventListener("world.updated", (event) => {
+      const response = JSON.parse((event as MessageEvent).data) as TextActionResponse;
+      dispatch({ type: "apply_remote_action_result", response });
+    });
+    stream.addEventListener("error", () => {
+      stream.close();
+    });
+
+    return () => {
+      stream.close();
+    };
+  }, [state.playthroughId, state.remoteStatus]);
 
   async function confirmActiveEvent() {
     if (submittingActionRef.current) return;

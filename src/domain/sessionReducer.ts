@@ -249,6 +249,9 @@ export function gameSessionReducer(state: GameSessionState, action: GameSessionA
       );
 
     case "apply_remote_action_result": {
+      if (action.response.newWorldVersion <= state.worldVersion) {
+        return state;
+      }
       const activeEventId = state.activeEventId;
       const nextState = applyRemoteWorld(
         {
