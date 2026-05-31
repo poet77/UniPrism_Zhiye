@@ -30,6 +30,7 @@ import type {
   Priority
 } from "./domain/types";
 import { useGameSession } from "./hooks/useGameSession";
+import { useVoiceCapture } from "./hooks/useVoiceCapture";
 
 function getEventIcon(event: ActiveEvent) {
   return <img src={uiAssets.event} alt={`${event.shortTitle} 图标`} />;
@@ -97,7 +98,8 @@ export default function App() {
     cancelActiveEvent,
     setAllocatedEnergy,
     setEventText,
-    setSelectedChoice
+    setSelectedChoice,
+    uploadVoiceTranscript
   } = useGameSession();
 
   return (
@@ -154,6 +156,7 @@ export default function App() {
           onEnergyChange={setAllocatedEnergy}
           onTextChange={setEventText}
           onChoiceChange={setSelectedChoice}
+          onVoiceTranscript={uploadVoiceTranscript}
           onCancel={cancelActiveEvent}
           onConfirm={confirmActiveEvent}
         />
@@ -575,6 +578,7 @@ function ActiveEventModal({
   onEnergyChange,
   onTextChange,
   onChoiceChange,
+  onVoiceTranscript,
   onCancel,
   onConfirm
 }: {
@@ -586,11 +590,13 @@ function ActiveEventModal({
   onEnergyChange: (value: number) => void;
   onTextChange: (value: string) => void;
   onChoiceChange: (value: number) => void;
+  onVoiceTranscript: (blob: Blob) => Promise<string | null>;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const maxAllowed = Math.min(event.maxEnergy, remainingEnergy);
   const canConfirm = allocatedEnergy >= event.minEnergy && allocatedEnergy <= maxAllowed;
+  const voiceCapture = useVoiceCapture();
 
   function setEnergy(value: number) {
     onEnergyChange(Math.min(event.maxEnergy, Math.max(event.minEnergy, value)));
@@ -650,11 +656,31 @@ function ActiveEventModal({
                 ))}
               </div>
             ) : event.interaction.type === "text" ? (
-              <textarea
-                value={eventText}
-                placeholder={event.interaction.placeholder}
-                onChange={(item) => onTextChange(item.target.value)}
-              />
+              <>
+                <textarea
+                  value={eventText}
+                  placeholder={event.interaction.placeholder}
+                  onChange={(item) => onTextChange(item.target.value)}
+                />
+                <div className="voice-row">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!voiceCapture.recording) {
+                        await voiceCapture.start();
+                        return;
+                      }
+                      const blob = await voiceCapture.stop();
+                      if (blob) {
+                        await onVoiceTranscript(blob);
+                      }
+                    }}
+                  >
+                    {voiceCapture.recording ? "停止录音并转写" : "录音输入"}
+                  </button>
+                  {voiceCapture.error && <span>{voiceCapture.error}</span>}
+                </div>
+              </>
             ) : (
               <p>投入越高，推进越快，但压力也会更明显。</p>
             )}

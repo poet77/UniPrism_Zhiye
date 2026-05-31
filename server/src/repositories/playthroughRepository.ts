@@ -47,11 +47,33 @@ export type TaskRecord = {
   updatedAt: string;
 };
 
+export type AudioTranscriptionInput = {
+  mimeType: string;
+  sizeBytes: number;
+  transcript: string;
+  language: string;
+  asrProvider: string;
+  confidence?: number;
+};
+
+export type AudioTranscriptionRecord = {
+  audioInputId: string;
+  taskId: string;
+  status: "succeeded";
+  transcript: string;
+  language: string;
+  confidence?: number;
+};
+
 export type PlaythroughRepository = {
   createPlaythrough(): Promise<PlaythroughWorldRecord>;
   getWorld(playthroughId: string): Promise<PlaythroughWorldRecord | null>;
   listEvents(playthroughId: string, afterVersion: number): Promise<WorldEventRecord[] | null>;
   getTask(playthroughId: string, taskId: string): Promise<TaskRecord | null>;
+  createAudioTranscription(
+    playthroughId: string,
+    input: AudioTranscriptionInput
+  ): Promise<AudioTranscriptionRecord | null>;
   applyTextActionPatch(input: {
     playthroughId: string;
     action: TextActionInput;
@@ -210,6 +232,61 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
     });
 
     return task ? toTaskRecord(task) : null;
+  }
+
+  async createAudioTranscription(
+    playthroughId: string,
+    input: AudioTranscriptionInput
+  ): Promise<AudioTranscriptionRecord | null> {
+    const exists = await this.prisma.playthrough.findUnique({
+      where: { id: playthroughId },
+      select: { id: true }
+    });
+
+    if (!exists) return null;
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const audioInput = await tx.audioInput.create({
+        data: {
+          playthroughId,
+          mimeType: input.mimeType,
+          sizeBytes: input.sizeBytes,
+          transcript: input.transcript,
+          language: input.language,
+          asrProvider: input.asrProvider,
+          confidence: input.confidence
+        }
+      });
+
+      const task = await tx.task.create({
+        data: {
+          playthroughId,
+          taskType: "asr_transcription",
+          status: "succeeded",
+          inputJson: {
+            audioInputId: audioInput.id,
+            mimeType: input.mimeType,
+            sizeBytes: input.sizeBytes
+          },
+          resultJson: {
+            transcript: input.transcript,
+            language: input.language,
+            confidence: input.confidence
+          }
+        }
+      });
+
+      return { audioInput, task };
+    });
+
+    return {
+      audioInputId: created.audioInput.id,
+      taskId: created.task.id,
+      status: "succeeded",
+      transcript: input.transcript,
+      language: input.language,
+      confidence: input.confidence
+    };
   }
 
   async applyTextActionPatch(input: {
@@ -383,6 +460,48 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
   async getTask(playthroughId: string, taskId: string): Promise<TaskRecord | null> {
     const task = this.tasks.get(`${playthroughId}:${taskId}`);
     return task ?? null;
+  }
+
+  async createAudioTranscription(
+    playthroughId: string,
+    input: AudioTranscriptionInput
+  ): Promise<AudioTranscriptionRecord | null> {
+    if (!this.worlds.has(playthroughId)) return null;
+
+    const now = new Date().toISOString();
+    const audioInputId = `aud_${randomUUID()}`;
+    const taskId = `task_${randomUUID()}`;
+    const task: TaskRecord = {
+      id: taskId,
+      playthroughId,
+      taskType: "asr_transcription",
+      status: "succeeded",
+      input: {
+        audioInputId,
+        mimeType: input.mimeType,
+        sizeBytes: input.sizeBytes
+      },
+      result: {
+        transcript: input.transcript,
+        language: input.language,
+        confidence: input.confidence
+      },
+      error: null,
+      retryCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.tasks.set(`${playthroughId}:${taskId}`, task);
+
+    return {
+      audioInputId,
+      taskId,
+      status: "succeeded",
+      transcript: input.transcript,
+      language: input.language,
+      confidence: input.confidence
+    };
   }
 
   async applyTextActionPatch(input: {

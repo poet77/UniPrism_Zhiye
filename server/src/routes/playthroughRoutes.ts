@@ -4,6 +4,7 @@ import { defaultPatchValidationContext, normalizeWorldPatch, WorldPatchValidatio
 import type { PlaythroughEventBus } from "../events/playthroughEventBus.js";
 import type { PlaythroughRepository } from "../repositories/playthroughRepository.js";
 import { WorldVersionConflictError } from "../repositories/playthroughRepository.js";
+import { FakeAsrProvider, type AsrProvider } from "../services/fakeAsrProvider.js";
 import { FakeLlmProvider, type LlmProvider, type TextActionInput } from "../services/fakeLlmProvider.js";
 
 type PlaythroughParams = {
@@ -25,6 +26,7 @@ export async function registerPlaythroughRoutes(
   eventBus?: PlaythroughEventBus
 ) {
   const llmProvider: LlmProvider = new FakeLlmProvider();
+  const asrProvider: AsrProvider = new FakeAsrProvider();
 
   app.post("/v1/playthroughs", async (request, reply) => {
     const created = await repository.createPlaythrough();
@@ -94,6 +96,49 @@ export async function registerPlaythroughRoutes(
     });
 
     reply.hijack();
+  });
+
+  app.post<{ Params: PlaythroughParams }>("/v1/playthroughs/:id/actions/audio", async (request, reply) => {
+    const world = await repository.getWorld(request.params.id);
+    if (!world) {
+      return reply.code(404).send({
+        error: "PLAYTHROUGH_NOT_FOUND"
+      });
+    }
+
+    const file = await request.file();
+    if (!file) {
+      return reply.code(400).send({
+        error: "AUDIO_FILE_REQUIRED"
+      });
+    }
+
+    const audio = await file.toBuffer();
+    const transcript = await asrProvider.transcribe({
+      audio,
+      mimeType: file.mimetype
+    });
+    const result = await repository.createAudioTranscription(request.params.id, {
+      mimeType: file.mimetype,
+      sizeBytes: audio.byteLength,
+      transcript: transcript.transcript,
+      language: transcript.language,
+      asrProvider: transcript.provider,
+      confidence: transcript.confidence
+    });
+
+    if (!result) {
+      return reply.code(404).send({
+        error: "PLAYTHROUGH_NOT_FOUND"
+      });
+    }
+
+    eventBus?.publish(request.params.id, {
+      event: "task.updated",
+      data: result
+    });
+
+    return reply.code(202).send(result);
   });
 
   app.post<{ Params: PlaythroughParams; Body: TextActionInput }>(

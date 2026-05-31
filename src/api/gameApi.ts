@@ -60,6 +60,15 @@ export type TextActionResponse = {
   };
 };
 
+export type AudioActionResponse = {
+  audioInputId: string;
+  taskId: string;
+  status: "succeeded";
+  transcript: string;
+  language: string;
+  confidence?: number;
+};
+
 export class GameApiError extends Error {
   constructor(
     message: string,
@@ -110,6 +119,22 @@ export function submitTextAction(playthroughId: string, action: TextActionReques
     method: "POST",
     body: JSON.stringify(action)
   });
+}
+
+export async function uploadAudioAction(playthroughId: string, audio: Blob) {
+  const formData = new FormData();
+  formData.append("audio", audio, "voice.webm");
+
+  const response = await fetch(`${apiBaseUrl}/v1/playthroughs/${playthroughId}/actions/audio`, {
+    method: "POST",
+    body: formData
+  });
+
+  if (!response.ok) {
+    throw new GameApiError(response.statusText, response.status);
+  }
+
+  return response.json() as Promise<AudioActionResponse>;
 }
 
 export function getPlaythroughStreamUrl(playthroughId: string) {

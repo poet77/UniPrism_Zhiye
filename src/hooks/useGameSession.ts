@@ -7,7 +7,8 @@ import {
   getPlaythroughStreamUrl,
   submitTextAction,
   type TextActionResponse,
-  type TextActionRequest
+  type TextActionRequest,
+  uploadAudioAction
 } from "../api/gameApi";
 import { gameSessionReducer, getSessionView, initialGameSessionState } from "../domain/sessionReducer";
 import type { ActiveEvent, PanelId } from "../domain/types";
@@ -111,6 +112,13 @@ export function useGameSession() {
     }
   }
 
+  async function uploadVoiceTranscript(blob: Blob) {
+    if (!state.playthroughId || state.remoteStatus !== "connected") return null;
+    const response = await uploadAudioAction(state.playthroughId, blob);
+    dispatch({ type: "set_event_text", value: response.transcript });
+    return response.transcript;
+  }
+
   return {
     ...state,
     ...view,
@@ -132,7 +140,8 @@ export function useGameSession() {
     cancelActiveEvent: () => dispatch({ type: "cancel_active_event" }),
     setAllocatedEnergy: (value: number) => dispatch({ type: "set_allocated_energy", value }),
     setEventText: (value: string) => dispatch({ type: "set_event_text", value }),
-    setSelectedChoice: (value: number) => dispatch({ type: "set_selected_choice", value })
+    setSelectedChoice: (value: number) => dispatch({ type: "set_selected_choice", value }),
+    uploadVoiceTranscript
   };
 }
 

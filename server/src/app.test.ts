@@ -175,4 +175,53 @@ describe("server app", () => {
 
     await app.close();
   });
+
+  it("uploads audio and returns a fake ASR transcript", async () => {
+    const app = buildServer({
+      playthroughRepository: new InMemoryPlaythroughRepository()
+    });
+
+    const created = (
+      await app.inject({
+        method: "POST",
+        url: "/v1/playthroughs"
+      })
+    ).json();
+
+    const boundary = "----uniprism-test-boundary";
+    const payload = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="audio"; filename="voice.webm"',
+        "Content-Type: audio/webm",
+        "",
+        "fake audio bytes",
+        `--${boundary}--`,
+        ""
+      ].join("\r\n")
+    );
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/v1/playthroughs/${created.playthroughId}/actions/audio`,
+      headers: {
+        "content-type": `multipart/form-data; boundary=${boundary}`
+      },
+      payload
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json().status).toBe("succeeded");
+    expect(response.json().transcript).toContain("半小时");
+
+    const taskResponse = await app.inject({
+      method: "GET",
+      url: `/v1/playthroughs/${created.playthroughId}/tasks/${response.json().taskId}`
+    });
+
+    expect(taskResponse.statusCode).toBe(200);
+    expect(taskResponse.json().status).toBe("succeeded");
+
+    await app.close();
+  });
 });

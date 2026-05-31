@@ -20,6 +20,7 @@ model Playthrough {
   snapshots      WorldSnapshot[]
   events         WorldEvent[]
   tasks          Task[]
+  audioInputs    AudioInput[]
 
   @@index([userId])
   @@index([status])
@@ -70,4 +71,21 @@ model Task {
 
   @@index([playthroughId, status])
   @@index([taskType])
+}
+
+model AudioInput {
+  id            String      @id @default(cuid())
+  playthroughId String
+  objectKey     String?
+  mimeType      String
+  sizeBytes     Int
+  durationMs    Int?
+  transcript    String
+  language      String
+  asrProvider   String
+  confidence    Float?
+  createdAt     DateTime    @default(now())
+  playthrough   Playthrough @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
+
+  @@index([playthroughId, createdAt])
 }

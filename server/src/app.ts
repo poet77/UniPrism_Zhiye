@@ -1,4 +1,5 @@
 import cors from "@fastify/cors";
+import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
 
 import { prisma } from "./db/prisma.js";
@@ -19,6 +20,12 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
 
   void app.register(cors, {
     origin: true
+  });
+  void app.register(multipart, {
+    limits: {
+      fileSize: 25 * 1024 * 1024,
+      files: 1
+    }
   });
 
   app.get("/health", async () => ({
