@@ -1,4 +1,3 @@
-import { useMemo, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -11,13 +10,10 @@ import {
 } from "lucide-react";
 
 import {
-  activeEvents,
   dayPartMeta,
-  dayPartOrder,
   goals,
   mails,
   notifications,
-  passiveEvents,
   playerPortrait,
   uiAssets
 } from "./content/gameContent";
@@ -33,6 +29,7 @@ import type {
   PassiveEvent,
   Priority
 } from "./domain/types";
+import { useGameSession } from "./hooks/useGameSession";
 
 function getEventIcon(event: ActiveEvent) {
   return <img src={uiAssets.event} alt={`${event.shortTitle} 图标`} />;
@@ -58,261 +55,50 @@ function priorityLabel(priority: Priority) {
 }
 
 export default function App() {
-  const [day, setDay] = useState(1);
-  const [dayPart, setDayPart] = useState<DayPart>("morning");
-  const [currentGoalId, setCurrentGoalId] = useState("join_lab");
-  const [activePanel, setActivePanel] = useState<PanelId | null>(null);
-  const [selectedGoalId, setSelectedGoalId] = useState("join_lab");
-  const [selectedNotificationId, setSelectedNotificationId] = useState(notifications[0].id);
-  const [selectedMailId, setSelectedMailId] = useState(mails[0].id);
-  const [remainingEnergy, setRemainingEnergy] = useState(12);
-  const [dailyMax, setDailyMax] = useState(12);
-  const [mental, setMental] = useState(76);
-  const [pressure, setPressure] = useState(34);
-  const [debuffs, setDebuffs] = useState<string[]>([]);
-  const [promptedSuddenIds, setPromptedSuddenIds] = useState<string[]>([]);
-  const [resolvedEventIds, setResolvedEventIds] = useState<string[]>([]);
-  const [deferredSuddenIds, setDeferredSuddenIds] = useState<string[]>([]);
-  const [passiveQueue, setPassiveQueue] = useState<string[]>([]);
-  const [suddenQueue, setSuddenQueue] = useState<string[]>([]);
-  const [currentPassiveId, setCurrentPassiveId] = useState<string | null>(null);
-  const [currentSuddenId, setCurrentSuddenId] = useState<string | null>(null);
-  const [activeEventId, setActiveEventId] = useState<string | null>(null);
-  const [allocatedEnergy, setAllocatedEnergy] = useState(1);
-  const [eventText, setEventText] = useState("");
-  const [selectedChoice, setSelectedChoice] = useState(0);
-  const [result, setResult] = useState<ActionResult | null>(null);
-  const [restChoiceOpen, setRestChoiceOpen] = useState(false);
-
-  const currentGoal = goals.find((goal) => goal.id === currentGoalId) ?? goals[0];
-  const selectedGoal = goals.find((goal) => goal.id === selectedGoalId) ?? goals[0];
-  const selectedNotification =
-    notifications.find((notification) => notification.id === selectedNotificationId) ?? notifications[0];
-  const selectedMail = mails.find((mail) => mail.id === selectedMailId) ?? mails[0];
-  const currentPassive = passiveEvents.find((event) => event.id === currentPassiveId) ?? null;
-  const currentSudden = activeEvents.find((event) => event.id === currentSuddenId) ?? null;
-  const activeEvent = activeEvents.find((event) => event.id === activeEventId) ?? null;
-
-  const visibleEvents = useMemo(() => {
-    const routine = activeEvents.filter(
-      (event) =>
-        event.kind === "routine_active" &&
-        event.availableIn.includes(dayPart) &&
-        !resolvedEventIds.includes(event.id)
-    );
-
-    const deferred = activeEvents.filter(
-      (event) =>
-        event.kind === "sudden_active" &&
-        deferredSuddenIds.includes(event.id) &&
-        event.availableIn.includes(dayPart) &&
-        !resolvedEventIds.includes(event.id)
-    );
-
-    return [...deferred, ...routine].slice(0, 4);
-  }, [dayPart, deferredSuddenIds, resolvedEventIds]);
-
-  const blocking = Boolean(currentPassive || currentSudden || activeEvent || restChoiceOpen || result);
-
-  function openPanel(panel: PanelId) {
-    if (blocking) return;
-    setActivePanel((current) => (current === panel ? null : panel));
-  }
-
-  function openEvent(event: ActiveEvent) {
-    if (currentPassive || currentSudden || restChoiceOpen || result) return;
-    setActivePanel(null);
-    setActiveEventId(event.id);
-    setAllocatedEnergy(Math.min(Math.max(event.defaultEnergy, event.minEnergy), Math.max(remainingEnergy, event.minEnergy)));
-    setEventText("");
-    setSelectedChoice(0);
-  }
-
-  function startQueue(nextPassiveIds: string[], nextSuddenIds: string[]) {
-    setPassiveQueue(nextPassiveIds);
-    setSuddenQueue(nextSuddenIds);
-    setCurrentPassiveId(nextPassiveIds[0] ?? null);
-    setCurrentSuddenId(nextPassiveIds[0] ? null : nextSuddenIds[0] ?? null);
-  }
-
-  function continueQueue(nextPassiveQueue = passiveQueue, nextSuddenQueue = suddenQueue) {
-    if (nextPassiveQueue.length > 0) {
-      setCurrentPassiveId(nextPassiveQueue[0]);
-      setCurrentSuddenId(null);
-      return;
-    }
-    setCurrentPassiveId(null);
-    setCurrentSuddenId(nextSuddenQueue[0] ?? null);
-  }
-
-  function closePassiveEvent() {
-    const nextPassiveQueue = passiveQueue.slice(1);
-    setPassiveQueue(nextPassiveQueue);
-    continueQueue(nextPassiveQueue, suddenQueue);
-  }
-
-  function postponeSuddenEvent() {
-    if (!currentSudden) return;
-    const nextSuddenQueue = suddenQueue.slice(1);
-    setSuddenQueue(nextSuddenQueue);
-    setCurrentSuddenId(null);
-    setDeferredSuddenIds((ids) => (ids.includes(currentSudden.id) ? ids : [...ids, currentSudden.id]));
-    continueQueue([], nextSuddenQueue);
-  }
-
-  function handleSuddenEventNow() {
-    if (!currentSudden) return;
-    const nextSuddenQueue = suddenQueue.slice(1);
-    setSuddenQueue(nextSuddenQueue);
-    setCurrentSuddenId(null);
-    setActiveEventId(currentSudden.id);
-    setAllocatedEnergy(Math.min(currentSudden.defaultEnergy, Math.max(remainingEnergy, currentSudden.minEnergy)));
-    setEventText("");
-    setSelectedChoice(0);
-  }
-
-  function queueForPart(nextPart: DayPart, nextDay: number, hasSleepDebt: boolean) {
-    const passives: string[] = [];
-    const suddens: string[] = [];
-
-    if (nextPart === "afternoon" && nextDay === 1) {
-      passives.push("course_platform_notice");
-    }
-    if (nextPart === "evening") {
-      passives.push("evening_pressure_notice");
-    }
-    if (nextPart === "late_night") {
-      passives.push("late_night_warning");
-    }
-    if (nextPart === "morning" && nextDay > 1 && hasSleepDebt) {
-      passives.push("sleep_debt_morning");
-    }
-    if (nextPart === "evening") {
-      for (const id of ["teacher_assignment", "roommate_game"]) {
-        if (!promptedSuddenIds.includes(id) && !resolvedEventIds.includes(id)) {
-          suddens.push(id);
-        }
-      }
-    }
-
-    return { passives, suddens };
-  }
-
-  function advanceTo(nextPart: DayPart, options?: { nextDay?: number; fromLateNight?: boolean; enterLateNight?: boolean }) {
-    const nextDay = options?.nextDay ?? day;
-    const sleepDebtWillApply = Boolean(options?.fromLateNight);
-    const newDailyMax = nextPart === "morning" ? (sleepDebtWillApply ? 9 : 12) : dailyMax;
-
-    setDay(nextDay);
-    setDayPart(nextPart);
-
-    if (nextPart === "morning") {
-      setDailyMax(newDailyMax);
-      setRemainingEnergy(newDailyMax);
-      setResolvedEventIds([]);
-      setDeferredSuddenIds([]);
-      if (sleepDebtWillApply) {
-        setDebuffs(["熬夜疲劳"]);
-        setMental((value) => Math.max(0, value - 12));
-        setPressure((value) => Math.min(100, value + 8));
-      } else {
-        setDebuffs([]);
-        setMental((value) => Math.min(100, value + 5));
-        setPressure((value) => Math.max(0, value - 4));
-      }
-    }
-
-    if (options?.enterLateNight) {
-      setDebuffs((items) => (items.includes("熬夜疲劳") ? items : [...items, "熬夜疲劳"]));
-      setPressure((value) => Math.min(100, value + 8));
-    }
-
-    const { passives, suddens } = queueForPart(nextPart, nextDay, sleepDebtWillApply);
-    if (suddens.length > 0) {
-      setPromptedSuddenIds((ids) => Array.from(new Set([...ids, ...suddens])));
-    }
-    startQueue(passives, suddens);
-  }
-
-  function endTurn() {
-    if (currentPassive || currentSudden || activeEvent || result) return;
-    setActivePanel(null);
-
-    if (dayPart === "evening") {
-      setRestChoiceOpen(true);
-      return;
-    }
-
-    if (dayPart === "late_night") {
-      advanceTo("morning", { nextDay: day + 1, fromLateNight: true });
-      return;
-    }
-
-    const currentIndex = dayPartOrder.indexOf(dayPart);
-    advanceTo(dayPartOrder[currentIndex + 1]);
-  }
-
-  function restUntilMorning() {
-    setRestChoiceOpen(false);
-    advanceTo("morning", { nextDay: day + 1 });
-  }
-
-  function enterLateNight() {
-    setRestChoiceOpen(false);
-    advanceTo("late_night", { enterLateNight: true });
-  }
-
-  function confirmActiveEvent() {
-    if (!activeEvent) return;
-    if (allocatedEnergy > remainingEnergy) return;
-
-    setRemainingEnergy((value) => Math.max(0, value - allocatedEnergy));
-    setResolvedEventIds((ids) => (ids.includes(activeEvent.id) ? ids : [...ids, activeEvent.id]));
-    setDeferredSuddenIds((ids) => ids.filter((id) => id !== activeEvent.id));
-
-    if (activeEvent.id === "recover") {
-      setMental((value) => Math.min(100, value + 8 + allocatedEnergy));
-      setPressure((value) => Math.max(0, value - 6 - allocatedEnergy));
-    } else {
-      setMental((value) => Math.max(0, value - Math.max(1, allocatedEnergy - 1)));
-      setPressure((value) => Math.min(100, value + allocatedEnergy * (activeEvent.kind === "sudden_active" ? 3 : 2)));
-    }
-
-    const interactionSummary =
-      activeEvent.interaction.type === "choice"
-        ? `你的选择：${activeEvent.interaction.choices[selectedChoice]}`
-        : activeEvent.interaction.type === "text" && eventText.trim()
-          ? `你的策略：${eventText.trim()}`
-          : `本次投入 ${allocatedEnergy} 点精力。`;
-
-    setResult({
-      title: `${activeEvent.shortTitle} 已结算`,
-      summary: interactionSummary,
-      effects: activeEvent.expectedEffects.map((effect) => effect.label)
-    });
-    setActiveEventId(null);
-  }
-
-  function closeResult() {
-    setResult(null);
-    continueQueue([], suddenQueue);
-  }
-
-  function cancelActiveEvent() {
-    setActiveEventId(null);
-    if (suddenQueue.length > 0) {
-      continueQueue([], suddenQueue);
-    }
-  }
-
-  const statusText =
-    pressure >= 70
-      ? "压力偏高，适合安排恢复"
-      : debuffs.length > 0
-        ? "熬夜后效率下降"
-        : remainingEnergy <= 3
-          ? "精力不足，谨慎投入"
-          : "状态稳定，可推进目标";
+  const {
+    day,
+    dayPart,
+    activePanel,
+    remainingEnergy,
+    dailyMax,
+    mental,
+    pressure,
+    debuffs,
+    allocatedEnergy,
+    eventText,
+    selectedChoice,
+    result,
+    restChoiceOpen,
+    currentGoal,
+    selectedGoal,
+    selectedNotification,
+    selectedMail,
+    currentPassive,
+    currentSudden,
+    activeEvent,
+    visibleEvents,
+    blocking,
+    statusText,
+    openPanel,
+    closePanel,
+    selectGoal,
+    selectNotification,
+    selectMail,
+    openEvent,
+    closePassiveEvent,
+    postponeSuddenEvent,
+    handleSuddenEventNow,
+    endTurn,
+    restUntilMorning,
+    enterLateNight,
+    closeRestChoice,
+    confirmActiveEvent,
+    closeResult,
+    cancelActiveEvent,
+    setAllocatedEnergy,
+    setEventText,
+    setSelectedChoice
+  } = useGameSession();
 
   return (
     <main className="game-shell">
@@ -347,16 +133,10 @@ export default function App() {
           selectedGoal={selectedGoal}
           selectedNotification={selectedNotification}
           selectedMail={selectedMail}
-          onClose={() => setActivePanel(null)}
-          onSelectGoal={(goalId) => {
-            setSelectedGoalId(goalId);
-            const goal = goals.find((item) => item.id === goalId);
-            if (goal && goal.status !== "completed" && goal.status !== "locked") {
-              setCurrentGoalId(goalId);
-            }
-          }}
-          onSelectNotification={setSelectedNotificationId}
-          onSelectMail={setSelectedMailId}
+          onClose={closePanel}
+          onSelectGoal={selectGoal}
+          onSelectNotification={selectNotification}
+          onSelectMail={selectMail}
         />
       )}
 
@@ -383,7 +163,7 @@ export default function App() {
           remainingEnergy={remainingEnergy}
           onRest={restUntilMorning}
           onLateNight={enterLateNight}
-          onCancel={() => setRestChoiceOpen(false)}
+          onCancel={closeRestChoice}
         />
       )}
       {result && <ResultModal result={result} onClose={closeResult} />}
