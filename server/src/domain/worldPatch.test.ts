@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { defaultPatchValidationContext } from "../content/patchValidationContext";
 import { createInitialWorldState } from "./worldState";
-import { applyWorldPatch, defaultPatchValidationContext, normalizeWorldPatch, WorldPatchValidationError } from "./worldPatch";
+import { applyWorldPatch, normalizeWorldPatch, WorldPatchValidationError } from "./worldPatch";
 
 describe("world patch validation", () => {
   it("rejects unknown top-level fields", () => {

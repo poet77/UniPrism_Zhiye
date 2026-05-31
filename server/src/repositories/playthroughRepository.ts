@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { Prisma, PrismaClient } from "@prisma/client";
 
+import { defaultStoryGraph } from "../content/storyContent.js";
 import { createInitialWorldState, type WorldState } from "../domain/worldState.js";
 import { applyWorldPatch, type NpcReply, type WorldPatch } from "../domain/worldPatch.js";
 import type { TextActionInput } from "../providers/types.js";
@@ -344,7 +345,9 @@ export class PrismaPlaythroughRepository implements PlaythroughRepository {
           throw new WorldVersionConflictError();
         }
 
-        const nextWorld = applyWorldPatch(snapshot.stateJson as unknown as WorldState, input.patch);
+        const nextWorld = applyWorldPatch(snapshot.stateJson as unknown as WorldState, input.patch, {
+          storyGraph: defaultStoryGraph
+        });
         const nextVersion = playthrough.worldVersion + 1;
         const causationId = input.action.clientActionId;
 
@@ -521,7 +524,9 @@ export class InMemoryPlaythroughRepository implements PlaythroughRepository {
 
     const nextVersion = record.worldVersion + 1;
     const now = new Date().toISOString();
-    const nextWorld = applyWorldPatch(record.world, input.patch);
+    const nextWorld = applyWorldPatch(record.world, input.patch, {
+      storyGraph: defaultStoryGraph
+    });
     const events: WorldEventRecord[] = [
       {
         id: `evt_${randomUUID()}`,

@@ -8,19 +8,20 @@ datasource db {
 }
 
 model Playthrough {
-  id             String          @id @default(cuid())
-  userId         String?
-  status         String          @default("active")
-  worldVersion   Int             @default(1)
-  currentDay     Int             @default(1)
-  currentDayPart String          @default("morning")
-  currentNodeId  String?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  snapshots      WorldSnapshot[]
-  events         WorldEvent[]
-  tasks          Task[]
-  audioInputs    AudioInput[]
+  id                String            @id @default(cuid())
+  userId            String?
+  status            String            @default("active")
+  worldVersion      Int               @default(1)
+  currentDay        Int               @default(1)
+  currentDayPart    String            @default("morning")
+  currentNodeId     String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  snapshots         WorldSnapshot[]
+  events            WorldEvent[]
+  tasks             Task[]
+  audioInputs       AudioInput[]
+  characterMemories CharacterMemory[]
 
   @@index([userId])
   @@index([status])
@@ -49,11 +50,11 @@ model WorldEvent {
   createdAt        DateTime    @default(now())
   playthrough      Playthrough @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
 
+  @@unique([playthroughId, eventType, causationId])
   @@index([playthroughId, version])
   @@index([eventType])
   @@index([causationId])
   @@index([correlationId])
-  @@unique([playthroughId, eventType, causationId])
 }
 
 model Task {
@@ -88,4 +89,69 @@ model AudioInput {
   playthrough   Playthrough @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
 
   @@index([playthroughId, createdAt])
+}
+
+model StoryNode {
+  id                String      @id
+  chapter           String
+  title             String
+  nodeType          String
+  entryText         String
+  conditionsJson    Json?
+  effectsPresetJson Json?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  outgoingEdges     StoryEdge[] @relation("StoryEdgeFrom")
+  incomingEdges     StoryEdge[] @relation("StoryEdgeTo")
+
+  @@index([chapter])
+  @@index([nodeType])
+}
+
+model StoryEdge {
+  id             String    @id
+  fromNodeId     String
+  toNodeId       String
+  priority       Int       @default(0)
+  conditionsJson Json
+  autoTrigger    Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  fromNode       StoryNode @relation("StoryEdgeFrom", fields: [fromNodeId], references: [id], onDelete: Cascade)
+  toNode         StoryNode @relation("StoryEdgeTo", fields: [toNodeId], references: [id], onDelete: Cascade)
+
+  @@unique([fromNodeId, toNodeId])
+  @@index([fromNodeId, priority])
+  @@index([toNodeId])
+}
+
+model CharacterProfile {
+  id               String            @id
+  displayName      String
+  role             String
+  personaJson      Json
+  voiceStyle       String
+  publicProfile    String
+  privateFlagsJson Json?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  memories         CharacterMemory[]
+
+  @@index([role])
+}
+
+model CharacterMemory {
+  id                 String           @id @default(cuid())
+  playthroughId      String
+  characterId        String
+  memoryType         String
+  summary            String
+  sourceEventIdsJson Json
+  salience           Int              @default(1)
+  createdAt          DateTime         @default(now())
+  playthrough        Playthrough      @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
+  character          CharacterProfile @relation(fields: [characterId], references: [id], onDelete: Restrict)
+
+  @@index([playthroughId, characterId])
+  @@index([characterId, memoryType])
 }

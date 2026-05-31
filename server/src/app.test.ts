@@ -100,6 +100,7 @@ describe("server app", () => {
     expect(firstResponse.statusCode).toBe(200);
     expect(firstResponse.json().newWorldVersion).toBe(2);
     expect(firstResponse.json().world.story.flags.attended_lab_meeting).toBe(true);
+    expect(firstResponse.json().world.story.currentNodeId).toBe("node_lab_followup_chat");
     expect(firstResponse.json().world.relationships.npc_senior_chenyue).toBe(6);
 
     const duplicateResponse = await app.inject({

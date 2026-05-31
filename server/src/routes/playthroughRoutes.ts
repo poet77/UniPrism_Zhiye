@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
-import { defaultPatchValidationContext, normalizeWorldPatch, WorldPatchValidationError } from "../domain/worldPatch.js";
+import { defaultPatchValidationContext } from "../content/patchValidationContext.js";
+import { normalizeWorldPatch, WorldPatchValidationError } from "../domain/worldPatch.js";
 import type { PlaythroughEventBus } from "../events/playthroughEventBus.js";
 import type { AsrProvider, LlmProvider, TextActionInput } from "../providers/types.js";
 import type { PlaythroughRepository } from "../repositories/playthroughRepository.js";

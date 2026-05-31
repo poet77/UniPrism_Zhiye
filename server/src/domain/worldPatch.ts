@@ -1,4 +1,5 @@
 import type { WorldState } from "./worldState.js";
+import { resolveAutoStoryTransition, type StoryGraph } from "./storyGraph.js";
 
 export type NpcReply = {
   characterId: string;
@@ -199,7 +200,13 @@ export function normalizeWorldPatch(input: unknown, context: WorldPatchValidatio
   return patch;
 }
 
-export function applyWorldPatch(world: WorldState, patch: WorldPatch): WorldState {
+export function applyWorldPatch(
+  world: WorldState,
+  patch: WorldPatch,
+  options: {
+    storyGraph?: StoryGraph;
+  } = {}
+): WorldState {
   const next: WorldState = structuredClone(world);
 
   if (patch.statDelta?.mental !== undefined) {
@@ -235,11 +242,5 @@ export function applyWorldPatch(world: WorldState, patch: WorldPatch): WorldStat
     }
   }
 
-  return next;
+  return options.storyGraph ? resolveAutoStoryTransition(next, options.storyGraph) : next;
 }
-
-export const defaultPatchValidationContext: WorldPatchValidationContext = {
-  allowedNodeIds: ["node_day_1_morning_start", "node_lab_followup_chat"],
-  allowedPassiveEventIds: ["course_platform_notice", "evening_pressure_notice", "late_night_warning", "sleep_debt_morning"],
-  allowedSuddenEventIds: ["teacher_assignment", "roommate_game"]
-};
