@@ -1,0 +1,72 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Playthrough {
+  id             String          @id @default(cuid())
+  userId         String?
+  status         String          @default("active")
+  worldVersion   Int             @default(1)
+  currentDay     Int             @default(1)
+  currentDayPart String          @default("morning")
+  currentNodeId  String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  snapshots      WorldSnapshot[]
+  events         WorldEvent[]
+  tasks          Task[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+model WorldSnapshot {
+  id            String      @id @default(cuid())
+  playthroughId String
+  version       Int
+  stateJson     Json
+  createdAt     DateTime    @default(now())
+  playthrough   Playthrough @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
+
+  @@unique([playthroughId, version])
+  @@index([playthroughId, createdAt])
+}
+
+model WorldEvent {
+  id               String      @id @default(cuid())
+  playthroughId    String
+  version          Int
+  eventType        String
+  eventPayloadJson Json
+  causationId      String?
+  correlationId    String?
+  createdAt        DateTime    @default(now())
+  playthrough      Playthrough @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
+
+  @@index([playthroughId, version])
+  @@index([eventType])
+  @@index([causationId])
+  @@index([correlationId])
+}
+
+model Task {
+  id            String      @id @default(cuid())
+  playthroughId String
+  taskType      String
+  status        String      @default("queued")
+  inputJson     Json
+  resultJson    Json?
+  errorJson     Json?
+  retryCount    Int         @default(0)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  playthrough   Playthrough @relation(fields: [playthroughId], references: [id], onDelete: Cascade)
+
+  @@index([playthroughId, status])
+  @@index([taskType])
+}
